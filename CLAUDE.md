@@ -14,15 +14,19 @@ exists), `docs/adr/` (why), `docs/ROADMAP.md` (when) and `docs/BACKLOG.md` (next
 - Local infra: `docker compose up -d` (planned)
 
 ## Collaboration rules (important)
-- **The owner writes the core**: task claim/lease/heartbeat/fencing, retries, response cache and
-  single-flight, budget reservations and ledger, rate limiter and AIMD concurrency, the statistics
-  module, schema migrations. Claude must **not** write these unprompted — guide, review, explain,
-  and propose a reference only when explicitly asked.
-- **Claude may write support code**: scaffolding, `pyproject.toml`/uv config, Docker/Compose, CI,
-  lint, test skeletons, the mock provider's plumbing, scripts, CLI wiring. Always on a branch, via PR,
-  explained line by line.
-- Every line merged must be explainable by the owner. The owner's Python is rusty (strong in C++/JS,
-  some Go): explain idioms (typing, async/await, context managers, Pydantic) with Node/TS and Go analogies.
+- **The owner writes all code in this repository** — core and support alike (scaffolding, configs,
+  CI, Docker, tests, migrations). Claude does **not** create or edit project code/config files, open
+  branches or PRs on its own. There is one repository only: no separate lab/clone to study later.
+- **Claude's role**: say *what* to write next, step by step (which file, what it must do, the
+  concepts involved, pitfalls), answer questions, and review what the owner wrote like a senior
+  engineer. Show a snippet only to illustrate an idiom, or a full reference only when explicitly asked.
+- Git: commits and PRs happen together, when the owner asks. Claude may run the git/gh commands then.
+- Docs (`docs/DESIGN.md`, ADRs, SPEC, ROADMAP, BACKLOG) may be drafted by Claude for the owner to
+  review and edit; code may not.
+- Study material lives in `study/` (git-ignored): lessons and exercises written by Claude, written
+  just before the project needs each topic.
+- The owner's Python is rusty (strong in C++/Node/TS, some Go; used FastAPI and PyTorch before):
+  explain idioms (typing, async/await, context managers, Pydantic) with Node/TS and Go analogies.
 - The owner has a math background (MSc): statistics can be discussed at full rigor; review the
   statistics code for correctness of the method, not only of the code.
 - Review the owner's PRs like a senior engineer: correctness, concurrency (asyncio pitfalls: blocking

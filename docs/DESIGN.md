@@ -215,7 +215,8 @@ The defensible claims, which the proofs measure:
 - **`Retry-After`**: a `429` sets a provider-wide pause in Redis that every worker respects; it does not count
   against the task's attempt budget (it is backpressure, not failure).
 - **AIMD concurrency** per worker and provider/model: `limit += 1/limit` per success, `limit *= β` (β ≈ 0.5–0.7)
-  on `429`/timeout, clamped to `[1, max]`. Whether the limit should be global (Redis) or per worker is an ADR.
+  on explicit overload (`429`/`503`/`529`, at most once per window; timeouts are retried but do not decrease),
+  clamped to `[1, max]`. Redis owns the clock. Details in ADR 0004.
 - **Redis down**: degrade to a conservative local limit, never to unlimited.
 
 ### 6.5 Budgets
@@ -246,22 +247,24 @@ over its samples, and resampling is done over items (otherwise CIs are falsely n
 ### 7.2 Methods
 | Question | Method |
 |---|---|
-| Binary metric, A vs B | McNemar's exact test on discordant pairs (b, c); report b and c |
-| Any metric, A vs B | Mean paired difference + **paired bootstrap CI** (percentile; BCa if time allows), resampling items |
-| Effect size | Accuracy difference in points (primary); odds ratio b/c (binary); Cohen's *d_z* (continuous) |
+| Binary metric, A vs B | Mid-p McNemar test on discordant pairs (b, c), report b and c; **Tango score interval** for the paired difference |
+| Continuous metric, A vs B | Mean paired difference + **paired bootstrap CI** (percentile; BCa if time allows), resampling items |
+| Effect size | Accuracy difference in points (primary); odds ratio (binary); Cohen's *d_z* (continuous) |
 | > 2 variants | Each vs baseline, Holm–Bonferroni adjusted |
-| "Can this dataset even detect it?" | Minimum detectable effect at α, power 0.8, from observed discordance (reported up front) |
-| CI gate | Non-inferiority: pass if the lower CI bound of (candidate − baseline) > −δ (δ set per suite) |
+| "Can this dataset even detect it?" | **Planned** MDE at α, power 0.8, from planned N and an assumed discordance/SD, computed before the run; no post-hoc power |
+| CI gate | Non-inferiority, one-sided at α (default 0.05): pass if the lower end of the two-sided (1 − 2α) interval of (candidate − baseline) > −δ (δ set per suite) |
+| Missing data | Complete pairs; no verdict above 5% missing; worst-case and tipping-point sensitivity reported (not gating in the MVP) |
 
 ### 7.3 Pre-registration
-The analysis plan (metric, baseline, α, δ, N) is part of the experiment file and fixed **before** the run starts;
+The analysis plan (metric, baseline, α, δ, N, MDE assumptions) is part of the experiment file and fixed **before** the run starts;
 the report prints it. No metric shopping after the fact.
 
 ### 7.4 Validating the statistics module
 - Property-based tests (hypothesis): invariances (permuting items doesn't change results; swapping A/B flips
   the sign; constant difference → degenerate CI at that value).
-- Monte Carlo: on synthetic paired data with known effect, 95% bootstrap CIs cover the true effect ≈ 95% of the time
-  (report the observed coverage and its own binomial uncertainty); under the null, McNemar rejects at ≤ α.
+- Monte Carlo: on synthetic paired data with known effect, the intervals (Tango and bootstrap, side by side for binary
+  metrics) cover the true effect at their nominal level (report the observed coverage and its own binomial
+  uncertainty); under the null, mid-p McNemar rejects at ≈ α; at Δ = −δ the gate passes at ≈ α.
 
 ## 8. Proofs to measure (the README's evidence)
 

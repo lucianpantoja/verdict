@@ -1,0 +1,42 @@
+# Backlog
+
+The next concrete tasks, in order. Each one becomes an issue → branch → PR. Only the current
+milestone is detailed; later ones are a short preview.
+
+## M0 — Foundations (target 2026-12-03)
+
+- [x] Design doc and ADRs 0001–0006 (PR #2)
+- [x] Python scaffold: uv, ruff, pytest, CI (PR #1)
+- [ ] **Local infrastructure** — `chore/compose`
+  - `compose.yaml`: PostgreSQL 17, Redis 7 and `grafana/otel-lgtm` (traces, metrics, logs), healthchecks,
+    named volumes, ports bound to localhost.
+  - `.env.example` with `DATABASE_URL` and `REDIS_URL`; `.env` stays git-ignored.
+  - Done when `docker compose up -d` brings both up healthy and `psql "$DATABASE_URL" -c 'select 1'` works.
+- [ ] **Migrations with dbmate** — `chore/dbmate` (ADR 0005)
+  - `db/migrations/` with a first, empty-ish migration (e.g. `create extension if not exists pgcrypto`)
+    to prove the pipeline.
+  - CI: a Postgres service container, `dbmate up`, then the tests.
+  - README: how to install dbmate and run migrations.
+- [ ] **SPEC skeleton** — `docs/spec`
+  - Task state machine and transitions from ADR 0002, cache row states from ADR 0003, glossary.
+- [ ] **Mock provider skeleton** — `feat/mock-provider`
+  - Fault injection is added on top of it in M1.
+  - FastAPI app with `POST /v1/chat/completions` (OpenAI-compatible request/response subset),
+    returning a deterministic response derived from the request.
+  - Pydantic models for request and response; invalid requests return `422`.
+  - Tests with `httpx.AsyncClient` over `ASGITransport` (no network).
+  - Fault injection and the billing ledger are **not** in this task; they come in M1/M2.
+
+## M1 — Durable execution (preview, target 2026-12-10)
+- First real migration: `runs`, `tasks` (status, `claim_count`, `locked_by`, `locked_until`,
+  `due_at`, `item_position`, attempts), partial index for claimable tasks.
+- Run creation: experiment file → validated model → run + tasks in one transaction, items shuffled
+  with a stored seed.
+- Claim query (`SKIP LOCKED`, ordered by item position), fenced completion and retry scheduling.
+- Worker loop with `TaskGroup`, heartbeat task, local lease deadline, cancellation on lease loss.
+- Crash-loop cap (`max_claims`).
+- Mock provider: latency distribution, `5xx`, timeouts.
+- Chaos test: N workers, random `kill -9`, assert 0 lost tasks and no double-accepted results.
+
+## Later
+See `docs/ROADMAP.md` for M2–M7.

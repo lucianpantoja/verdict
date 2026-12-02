@@ -54,6 +54,7 @@ commit it together with the migration. CI applies all migrations to a fresh data
 
 ## Documentation
 - [Design document](docs/DESIGN.md) — thesis, scope, non-goals, proofs, risks
+- [Specification](docs/SPEC.md) — states, transitions, invariants and contracts
 - [Architecture decisions](docs/adr/)
 
 ## Stack

@@ -1,0 +1,47 @@
+# Local development infrastructure: `docker compose up -d`.
+# Ports are bound to 127.0.0.1 only, so nothing is reachable from the network.
+name: verdict
+
+services:
+  postgres:
+    image: postgres:17.12-alpine
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-verdict}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-verdict}
+      POSTGRES_DB: ${POSTGRES_DB:-verdict}
+    ports:
+      - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    restart: unless-stopped
+
+  redis:
+    image: redis:8.12.0-alpine
+    # Rate-limit state is disposable (ADR 0004): no snapshots, no append-only file.
+    command: ["redis-server", "--save", "", "--appendonly", "no"]
+    ports:
+      - "127.0.0.1:${REDIS_PORT:-6379}:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    restart: unless-stopped
+
+  # Grafana + Tempo (traces) + Prometheus (metrics) + Loki (logs) behind one OpenTelemetry
+  # collector. Development only: telemetry is not persisted.
+  lgtm:
+    image: grafana/otel-lgtm:0.41.2
+    ports:
+      - "127.0.0.1:${GRAFANA_PORT:-3000}:3000"  # Grafana UI
+      - "127.0.0.1:4317:4317"                   # OTLP over gRPC
+      - "127.0.0.1:4318:4318"                   # OTLP over HTTP
+    restart: unless-stopped
+
+volumes:
+  postgres-data:

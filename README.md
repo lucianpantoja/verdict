@@ -16,6 +16,26 @@ with confidence intervals and a test, not just a higher average.
 - **Statistics** — paired bootstrap CIs, McNemar's test, effect sizes, minimum detectable effect, non-inferiority CI gate ([ADR 0006](docs/adr/0006-paired-statistics-and-ci-gate.md))
 - **Proofs, not claims** — chaos runs against a fault-injecting mock provider; every number in this README will come from a reproducible script
 
+## Local development
+Requirements: [uv](https://docs.astral.sh/uv/) and Docker.
+
+```bash
+cp .env.example .env          # local settings; .env is git-ignored
+docker compose up -d          # PostgreSQL, Redis, Grafana LGTM
+docker compose ps             # all services should be "healthy" or "running"
+uv sync                       # Python dependencies
+uv run pytest
+```
+
+| Service | Address | Purpose |
+|---|---|---|
+| PostgreSQL 17 | `localhost:5432` | Task queue, cache, ledger, results |
+| Redis 8 | `localhost:6379` | Shared rate-limit state |
+| Grafana | http://localhost:3000 | Traces, metrics and logs (OpenTelemetry) |
+| OTLP endpoint | `localhost:4317` (gRPC), `localhost:4318` (HTTP) | Where the app sends telemetry |
+
+`docker compose down` stops everything; add `-v` to also delete the database volume.
+
 ## Documentation
 - [Design document](docs/DESIGN.md) — thesis, scope, non-goals, proofs, risks
 - [Architecture decisions](docs/adr/)

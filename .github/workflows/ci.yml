@@ -16,6 +16,22 @@ jobs:
   check:
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    services:
+      postgres:
+        image: postgres:17.12-alpine
+        env:
+          POSTGRES_USER: verdict
+          POSTGRES_PASSWORD: verdict
+          POSTGRES_DB: verdict
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U verdict -d verdict"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+    env:
+      DATABASE_URL: postgres://verdict:verdict@localhost:5432/verdict?sslmode=disable
     steps:
       - uses: actions/checkout@v5
       - uses: astral-sh/setup-uv@v7
@@ -24,4 +40,10 @@ jobs:
       - run: uv sync --locked
       - run: uv run ruff check
       - run: uv run ruff format --check
+      - name: Apply database migrations
+        run: >-
+          docker run --rm --network host
+          -v "$PWD/db:/db" -e DATABASE_URL
+          ghcr.io/amacneil/dbmate:2.38.1
+          --migrations-dir /db/migrations --no-dump-schema up
       - run: uv run pytest

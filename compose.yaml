@@ -43,5 +43,20 @@ services:
       - "127.0.0.1:4318:4318"                   # OTLP over HTTP
     restart: unless-stopped
 
+  # Schema migrations (ADR 0005). Not started by `up`; run on demand:
+  #   docker compose run --rm dbmate up
+  dbmate:
+    image: ghcr.io/amacneil/dbmate:2.38.1
+    profiles: [tools]
+    environment:
+      DATABASE_URL: postgres://${POSTGRES_USER:-verdict}:${POSTGRES_PASSWORD:-verdict}@postgres:5432/${POSTGRES_DB:-verdict}?sslmode=disable
+      DBMATE_MIGRATIONS_DIR: /db/migrations
+      DBMATE_SCHEMA_FILE: /db/schema.sql
+    volumes:
+      - ./db:/db
+    depends_on:
+      postgres:
+        condition: service_healthy
+
 volumes:
   postgres-data:

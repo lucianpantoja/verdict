@@ -23,6 +23,7 @@ Requirements: [uv](https://docs.astral.sh/uv/) and Docker.
 cp .env.example .env          # local settings; .env is git-ignored
 docker compose up -d          # PostgreSQL, Redis, Grafana LGTM
 docker compose ps             # all services should be "healthy" or "running"
+docker compose run --rm dbmate up   # apply database migrations
 uv sync                       # Python dependencies
 uv run pytest
 ```
@@ -33,6 +34,21 @@ uv run pytest
 | Redis 8 | `localhost:6379` | Shared rate-limit state |
 | Grafana | http://localhost:3000 | Traces, metrics and logs (OpenTelemetry) |
 | OTLP endpoint | `localhost:4317` (gRPC), `localhost:4318` (HTTP) | Where the app sends telemetry |
+
+### Database migrations
+Schema changes are plain SQL files in `db/migrations/`, applied by
+[dbmate](https://github.com/amacneil/dbmate) (see [ADR 0005](docs/adr/0005-explicit-sql-psycopg-and-dbmate.md)).
+dbmate runs as a Compose service, so no local install is needed:
+
+```bash
+docker compose run --rm dbmate new add_tasks   # create a new migration file
+docker compose run --rm dbmate up              # apply pending migrations, refresh db/schema.sql
+docker compose run --rm dbmate status          # applied vs pending
+docker compose run --rm dbmate rollback        # revert the latest migration (local only)
+```
+
+Applied migrations are never edited; fix forward with a new one. `db/schema.sql` is generated —
+commit it together with the migration. CI applies all migrations to a fresh database on every push.
 
 `docker compose down` stops everything; add `-v` to also delete the database volume.
 

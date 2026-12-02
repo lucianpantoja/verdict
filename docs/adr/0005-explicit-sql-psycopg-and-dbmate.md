@@ -1,7 +1,7 @@
 # 0005. Explicit SQL with psycopg 3, migrations with dbmate, no ORM
 
-- Status: Proposed
-- Date: 2026-11-29
+- Status: Accepted
+- Date: 2026-12-02
 
 ## Context
 The core of Verdict is a few precise queries: the claim with `SKIP LOCKED`, fenced updates, the

@@ -96,18 +96,19 @@ budget: { max_usd: 5.00, max_calls: 20000 }
   or another experiment with an identical request reuses it at zero cost.
 - **F4** **Per-provider rate limiting** shared across workers (requests/min and tokens/min), honoring
   `429` + `Retry-After`.
-- **F5** **Adaptive concurrency** (AIMD) per provider/model: grow while healthy, back off multiplicatively on `429`/timeouts.
+- **F5** **Adaptive concurrency** (AIMD) per provider/model: grow while healthy, back off multiplicatively on explicit
+  overload (`429`/`503`/`529`); timeouts are retried but do not reduce concurrency (ADR 0004).
 - **F6** Retries with exponential backoff + full jitter for transient errors; permanent errors fail the task
   without retry; every attempt is recorded.
 - **F7** **Budgets**: cost is *reserved* before each call (worst case from prompt size and `max_tokens`) and
   reconciled after; no call starts if it could exceed the run budget.
-- **F8** **Statistics**: paired comparison of every variant against the baseline — mean difference with a
-  paired bootstrap CI, McNemar's exact test for binary metrics, effect size, Holm correction for > 2 variants,
-  and a minimum-detectable-effect estimate for the dataset size.
+- **F8** **Statistics**: paired comparison of every variant against the baseline — Tango score interval and
+  mid-p McNemar test for binary metrics, paired bootstrap CI for continuous ones, effect size, Holm correction
+  for > 2 variants, and a minimum detectable effect planned before the run (ADR 0006).
 - **F9** **Report** as JSON + Markdown (renders in a PR comment), including cost, latency percentiles and
   missing-data accounting.
-- **F10** **CI gate** (GitHub Action): run an experiment `main` vs PR and fail on a significant regression
-  (decision rule in ADR, likely non-inferiority with margin δ).
+- **F10** **CI gate** (GitHub Action): run an experiment `main` vs PR and fail unless the candidate is
+  non-inferior to the baseline within margin δ (one-sided at α, ADR 0006).
 - **F11** **Fault-injecting mock provider**: configurable latency distribution, `429` with `Retry-After`,
   `5xx`, timeouts, TPM enforcement, and its own billing ledger (the oracle for the proofs).
 - **F12** First eval suite: a subset of a public text-to-optimization benchmark (NL4Opt candidate) with a
@@ -284,7 +285,7 @@ Each proof is a reproducible script with a written result; numbers are only publ
 | Risk | Impact | Mitigation |
 |---|---|---|
 | Time: competes with webhook MVP until 2026-12-31 | Verdict slips | December = design, ADRs, setup, study only; core starts January |
-| Rusty Python / new to asyncio | Slow start, subtle async bugs | `study/` lessons with Node/Go analogies; core modules small and test-first |
+| Rusty Python / new to asyncio | Slow start, subtle async bugs | Study before each milestone; core modules small and test-first |
 | Overclaiming ("0 paid twice") | Credibility loss in interviews | Claims defined as in §6.3; every number from a script |
 | Looks like a clone of an eval platform | Weak portfolio signal | Strict out-of-scope list; README leads with reliability + statistics, not features |
 | Feels like "webhook-delivery again" (same queue pattern) | Repetition | Reuse is explicit and small; the new problems (§6.1) are the story |
@@ -295,18 +296,18 @@ Each proof is a reproducible script with a written result; numbers are only publ
 | Redis as a single point of failure for limits | Workers stall or overload | Conservative local fallback (§6.4) |
 | AWS cost | Real money | Deploy last; smallest footprint; tear down after the demo; verify current free tier before choosing |
 
-## 10. Milestones (rough; `ROADMAP.md` will hold dates)
+## 10. Milestones (dates in `docs/ROADMAP.md`)
 
-| Milestone | Content | Ownership |
-|---|---|---|
-| M0 — Foundations | This doc, ADRs, repo, `uv`/ruff/pytest/CI, Compose (Postgres + Redis), mock provider skeleton, `study/` | support (owner decides ADRs) |
-| M1 — Durable execution | Schema, task expansion, claim/lease/heartbeat/fencing, retries, attempts | **core** |
-| M2 — Cache & cost | Cache key, single-flight, ledger, budget reservations | **core** |
-| M3 — Rate limits | Redis token buckets, `Retry-After`, AIMD | **core** |
-| M4 — Statistics | Bootstrap, McNemar, effect sizes, MDE, Holm, Monte Carlo validation | **core** |
-| M5 — Eval suite | NL4Opt subset, solver-backed scorer, Ollama/OpenAI-compatible adapters | mixed |
-| M6 — Proofs & gate | P1–P6 scripts and write-ups, GitHub Action gate, OpenTelemetry | mixed |
-| M7 — Ship | AWS deploy, README, technical write-up | mixed |
+| Milestone | Content |
+|---|---|
+| M0 — Foundations | This doc, ADRs, repo, `uv`/ruff/pytest/CI, Compose (Postgres, Redis, Grafana LGTM), mock provider skeleton |
+| M1 — Durable execution | Schema, task expansion, claim/lease/heartbeat/fencing, retries, attempts |
+| M2 — Cache & cost | Cache key, single-flight, ledger, budget reservations |
+| M3 — Rate limits | Redis token buckets, `Retry-After` (AIMD deferred, see `docs/ROADMAP.md`) |
+| M4 — Statistics | Tango interval, mid-p McNemar, bootstrap, effect sizes, planned MDE, Holm, Monte Carlo validation |
+| M5 — Eval suite | NL4Opt subset, solver-backed scorer, OpenAI-compatible adapter (Ollama, free tiers) |
+| M6 — Proofs, gate & observability | Proof scripts and write-ups, GitHub Action gate, OpenTelemetry |
+| M7 — Ship | AWS deploy with Terraform, README, technical write-up |
 
 ## 11. Open questions → ADR candidates
 

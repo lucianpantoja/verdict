@@ -19,7 +19,7 @@ milestone is detailed; later ones are a short preview.
   - README: how to install dbmate and run migrations.
 - [ ] **SPEC skeleton** — `docs/spec`
   - Task state machine and transitions from ADR 0002, cache row states from ADR 0003, glossary.
-- [ ] **Mock provider skeleton** — `feat/mock-provider`
+- [x] **Mock provider skeleton** — `feat/mock-provider`
   - Fault injection is added on top of it in M1.
   - FastAPI app with `POST /v1/chat/completions` (OpenAI-compatible request/response subset),
     returning a deterministic response derived from the request.

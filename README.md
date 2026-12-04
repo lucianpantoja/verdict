@@ -35,6 +35,13 @@ uv run pytest
 | Grafana | http://localhost:3000 | Traces, metrics and logs (OpenTelemetry) |
 | OTLP endpoint | `localhost:4317` (gRPC), `localhost:4318` (HTTP) | Where the app sends telemetry |
 
+### Mock provider
+An OpenAI-compatible fake LLM provider, used by the tests and the proofs instead of paid APIs:
+
+```bash
+uv run uvicorn verdict.mock_provider.app:app --port 8001   # API docs at http://localhost:8001/docs
+```
+
 ### Database migrations
 Schema changes are plain SQL files in `db/migrations/`, applied by
 [dbmate](https://github.com/amacneil/dbmate) (see [ADR 0005](docs/adr/0005-explicit-sql-psycopg-and-dbmate.md)).

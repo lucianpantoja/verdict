@@ -1,0 +1,115 @@
+"""FastAPI app of the mock provider.
+
+Run it with: `uv run uvicorn verdict.mock_provider.app:app --port 8001`
+"""
+
+import hashlib
+import json
+import time
+from collections.abc import Callable
+
+from fastapi import FastAPI, Request
+from fastapi.responses import JSONResponse
+
+from verdict.mock_provider.schemas import (
+    AssistantMessage,
+    ChatCompletionRequest,
+    ChatCompletionResponse,
+    Choice,
+    ErrorDetail,
+    ErrorResponse,
+    Usage,
+)
+
+MODEL_PREFIX = "mock-"
+
+
+class ProviderError(Exception):
+    """An error answered in the OpenAI error envelope: `{"error": {...}}`."""
+
+    def __init__(self, status_code: int, detail: ErrorDetail) -> None:
+        super().__init__(detail.message)
+        self.status_code = status_code
+        self.detail = detail
+
+
+def count_tokens(text: str) -> int:
+    """Mock tokenizer: one token per whitespace-separated word."""
+    return len(text.split())
+
+
+def request_fingerprint(request: ChatCompletionRequest) -> str:
+    """SHA-256 of the canonical JSON of the validated request."""
+    canonical = json.dumps(
+        request.model_dump(mode="json"),
+        sort_keys=True,
+        separators=(",", ":"),
+        ensure_ascii=False,
+        allow_nan=False,
+    )
+    return hashlib.sha256(canonical.encode()).hexdigest()
+
+
+def complete(request: ChatCompletionRequest, created: int) -> ChatCompletionResponse:
+    """Deterministic completion: echoes the last user message, truncated to `max_tokens`."""
+    last_user = next(m for m in reversed(request.messages) if m.role == "user")
+    words = last_user.content.split()
+    finish_reason = "stop"
+    if request.max_tokens is not None and len(words) > request.max_tokens:
+        words = words[: request.max_tokens]
+        finish_reason = "length"
+
+    prompt_tokens = sum(count_tokens(m.content) for m in request.messages)
+    completion_tokens = len(words)
+    return ChatCompletionResponse(
+        id=f"chatcmpl-{request_fingerprint(request)[:24]}",
+        created=created,
+        model=request.model,
+        choices=[
+            Choice(
+                index=0,
+                message=AssistantMessage(content="echo: " + " ".join(words)),
+                finish_reason=finish_reason,
+            )
+        ],
+        usage=Usage(
+            prompt_tokens=prompt_tokens,
+            completion_tokens=completion_tokens,
+            total_tokens=prompt_tokens + completion_tokens,
+        ),
+    )
+
+
+def create_app(clock: Callable[[], float] = time.time) -> FastAPI:
+    """Build the app. `clock` is injectable so tests control `created`."""
+    app = FastAPI(title="Verdict mock provider")
+
+    @app.exception_handler(ProviderError)
+    async def provider_error(_: Request, exc: ProviderError) -> JSONResponse:
+        body = ErrorResponse(error=exc.detail)
+        return JSONResponse(status_code=exc.status_code, content=body.model_dump())
+
+    @app.get("/health")
+    async def health() -> dict[str, str]:
+        return {"status": "ok"}
+
+    @app.post(
+        "/v1/chat/completions",
+        responses={404: {"model": ErrorResponse}},
+    )
+    async def chat_completions(body: ChatCompletionRequest) -> ChatCompletionResponse:
+        if not body.model.startswith(MODEL_PREFIX):
+            raise ProviderError(
+                404,
+                ErrorDetail(
+                    message=f"The model '{body.model}' does not exist.",
+                    type="invalid_request_error",
+                    code="model_not_found",
+                ),
+            )
+        return complete(body, created=int(clock()))
+
+    return app
+
+
+app = create_app()

@@ -17,7 +17,7 @@ milestone is detailed; later ones are a short preview.
     to prove the pipeline.
   - CI: a Postgres service container, `dbmate up`, then the tests.
   - README: how to install dbmate and run migrations.
-- [ ] **SPEC skeleton** — `docs/spec`
+- [x] **SPEC skeleton** — `docs/spec`
   - Task state machine and transitions from ADR 0002, cache row states from ADR 0003, glossary.
 - [x] **Mock provider skeleton** — `feat/mock-provider`
   - Fault injection is added on top of it in M1.

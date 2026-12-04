@@ -1,0 +1,158 @@
+# Verdict — Specification
+
+> Status: **Skeleton** · Last updated: 2026-12-02
+>
+> The source of truth for *behavior*: states, transitions, invariants and contracts. `docs/DESIGN.md`
+> says why the system exists and what it must prove; `docs/adr/` says why each decision was made.
+> This file must stay in sync with the code: a behavior change updates this file in the same PR.
+> Sections marked **TBD (Mn)** are filled in by the milestone that implements them.
+
+## 1. Glossary
+
+| Term | Definition |
+|---|---|
+| **Dataset** | Immutable list of items (`input`, `expected`, metadata), identified by the hash of its content. |
+| **Item** | One row of a dataset. The unit of statistical analysis. |
+| **Variant** | One configuration under test: provider, model, params and prompt template. |
+| **Baseline** | The variant every other variant is compared against. |
+| **Experiment** | Dataset + ≥ 2 variants + scorer + analysis plan + budget, declared in a YAML file. |
+| **Run** | One execution of an experiment. Owns its tasks, its spend and its report. |
+| **Task** | `(run, variant, item, sample_index)`: one model response and one score. One row in `tasks`. |
+| **Sample index** | Index of a repeated sample of the same item and variant under stochastic decoding. |
+| **Attempt** | One try of a task against a provider, with its outcome. Every attempt is recorded. |
+| **Claim** | Taking ownership of a task: sets the lease and increments `claim_count`. |
+| **Lease** | Time-limited ownership of a task (`locked_until`, database clock). |
+| **Heartbeat** | Periodic, fenced renewal of a worker's leases while its calls are in flight. |
+| **Fencing token** | The `claim_count` returned by a claim. Every later write by that worker must match it. |
+| **Local deadline** | The worker's monotonic-clock estimate of its own lease expiry, minus a safety margin. |
+| **Item position** | Random position of an item in the claim order, drawn from the run's seed. |
+| **Cache key** | `sha256` of the canonical JSON of everything that determines a request (§4.1). |
+| **Single-flight** | At most one in-progress provider call per cache key. |
+| **Model failure** | Refusal, unparsable output, wrong answer: a *score*, part of the results. |
+| **Infra failure** | Timeout, `5xx` after retries, budget cancellation: *missing data* in the analysis. |
+| **Ledger** | Append-only record of every billable call: tokens, cost, latency, cache hit or miss. |
+| **Reservation** | Worst-case cost held against the run budget before a call, reconciled after it. |
+
+## 2. Configuration defaults
+
+| Name | Default | Source |
+|---|---|---|
+| `lease` | 30 s | ADR 0002 |
+| `heartbeat_interval` | `lease / 3` | ADR 0002 |
+| `local_deadline_margin` | 2 s | ADR 0002 |
+| `max_claims` | 5 | ADR 0002 |
+| `max_attempts` | TBD (M1) | — |
+| Backoff | Exponential with full jitter; base and cap TBD (M1) | DESIGN F6 |
+| `alpha` | 0.05 | ADR 0006 |
+| Missing-rate threshold | 5% | ADR 0006 |
+| Bootstrap resamples | 10,000, seeded | ADR 0006 |
+
+## 3. Task lifecycle
+
+### 3.1 States
+
+| State | Meaning | Terminal |
+|---|---|---|
+| `pending` | Waiting to be claimed; claimable once `due_at ≤ now()`. | no |
+| `in_flight` | Claimed by a worker holding a lease. | no |
+| `succeeded` | Response recorded and scored (a model failure is still `succeeded`). | yes |
+| `failed` | Gave up: permanent error, attempts exhausted, or `crash_loop`. | yes |
+| `cancelled` | Not executed because the budget ran out or the run was cancelled. | yes |
+
+### 3.2 Transitions
+
+All writes after the claim are **fenced**:
+`WHERE id = $id AND status = 'in_flight' AND claim_count = $token`. A fenced write that affects 0
+rows means the worker lost the task; it discards its result and does not retry the write.
+
+| # | From | To | Trigger | Effect |
+|---|---|---|---|---|
+| T1 | `pending` (due) | `in_flight` | Claim | `claim_count += 1`, `locked_by`, `locked_until = now() + lease` |
+| T2 | `in_flight` (lease expired) | `in_flight` | Claim by another worker | Same as T1; the old owner's token is now stale |
+| T3 | `in_flight` | `in_flight` | Heartbeat | `locked_until = now() + lease` (fenced, batched) |
+| T4 | `in_flight` | `succeeded` | Response cached and scored | Score stored; lease cleared |
+| T5 | `in_flight` | `pending` | Retryable error (`5xx`, timeout) with attempts left | `due_at = now() + backoff`; attempt consumed |
+| T6 | `in_flight` | `pending` | `429` / `Retry-After` | `due_at` after the pause; attempt **not** consumed |
+| T7 | `in_flight` | `pending` | Cache key `in_progress` with a live owner | Deferred; attempt **not** consumed |
+| T8 | `in_flight` | `failed` | Permanent error (`4xx`) or attempts exhausted | Reason recorded |
+| T9 | `pending` / `in_flight` (expired) | `failed` | Claim when `claim_count = max_claims` | Reason `crash_loop`; never claimed again |
+| T10 | `pending` | `cancelled` | Budget exhausted or run cancelled | — |
+
+Open points:
+- T9: is `crash_loop` checked at claim time, or does the claim filter skip such rows and a sweeper
+  fail them? TBD (M1).
+- T10 for `in_flight` tasks: let them finish, or cancel the call? TBD (M2, with budgets).
+
+### 3.3 Claim order and claimability
+- Claimable: `status = 'pending' AND due_at ≤ now()`, or `status = 'in_flight' AND locked_until < now()`.
+- Order: `(item_position, variant, sample_index)`, so an interrupted run leaves complete pairs over a
+  random subset of items (ADR 0002).
+- Served by a partial index; exact definition TBD (M1).
+
+### 3.4 Worker-side rules
+- The provider call happens outside any transaction.
+- A heartbeat that affects 0 rows → the lease is lost → cancel the call.
+- A heartbeat that errors does not prove ownership: the **local deadline** is not extended, and when it
+  passes the worker cancels the call on its own.
+
+### 3.5 Invariants
+- **I1** A task has at most one accepted result (fencing).
+- **I2** No task stays non-terminal forever while workers are alive (lease expiry + `max_claims`).
+- **I3** `claim_count` never decreases.
+- **I4** Every attempt is recorded, including those whose result was discarded by fencing.
+
+## 4. Response cache
+
+### 4.1 Cache key
+`sha256(canonical_json({provider, model, model_revision, params, rendered_messages, sample_index}))`,
+computed from the request **after** Pydantic validation (ADR 0003). Canonical JSON: sorted keys, no
+insignificant whitespace, UTF-8, non-finite numbers rejected.
+
+### 4.2 Row states
+
+| State | Meaning |
+|---|---|
+| *(absent)* | Nobody has requested this key. |
+| `in_progress` | Reserved by the owner `(task_id, claim_count)`; the call is (or was) in flight. |
+| `completed` | Response stored; reusable at $0 by any task, in any run. |
+
+### 4.3 Transitions
+
+| # | From | To | Trigger |
+|---|---|---|---|
+| C1 | absent | `in_progress` | `INSERT … ON CONFLICT DO NOTHING` wins the reservation |
+| C2 | `in_progress` | `completed` | Owner stores the response (write-ahead, before scoring) |
+| C3 | `in_progress` (stale) | `in_progress` (new owner) | Owner task is no longer `in_flight` with that `claim_count` and a live lease; conditional takeover |
+
+A task that finds:
+- `completed` → reuses the response, ledger entry as cache hit ($0);
+- `in_progress` with a live owner → T7 (deferred);
+- `in_progress` with a stale owner → C3, then calls the provider.
+
+Open point: after an infra failure the owner holds an `in_progress` row with no response. Delete it
+immediately, or leave it to the stale-owner check (C3)? TBD (M2).
+
+### 4.4 What is cached
+- Every **model response**, including refusals, wrong answers and unparsable output.
+- Never an **infra failure** (`429`, `5xx`, timeout, dropped connection).
+
+## 5. Run lifecycle
+TBD (M1–M2): run states, creation in one transaction with all its tasks, cancellation, completion,
+and the stored seed for item positions.
+
+## 6. Budgets and ledger
+TBD (M2): reservation formula, reconciliation, ledger columns, price table.
+
+## 7. Rate limiting
+TBD (M3): Redis keys, the token-bucket Lua script contract, the `Retry-After` pause key, fallback when
+Redis is unavailable.
+
+## 8. HTTP API
+TBD (M1): endpoints, request/response schemas, errors.
+
+## 9. Mock provider
+TBD (M0–M1): `POST /v1/chat/completions` contract (OpenAI-compatible subset), fault-injection
+configuration, `Idempotency-Key` behavior, billing ledger.
+
+## 10. Report
+TBD (M4): JSON schema, Markdown layout, missing-data and sensitivity sections, the gate verdict.

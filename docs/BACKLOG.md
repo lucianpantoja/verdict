@@ -28,15 +28,15 @@ milestone is detailed; later ones are a short preview.
   - Fault injection and the billing ledger are **not** in this task; they come in M1/M2.
 
 ## M1 — Durable execution (preview, target 2026-12-10)
-- First real migration: `runs`, `tasks` (status, `claim_count`, `locked_by`, `locked_until`,
+- [x] First real migration: `runs`, `tasks` (status, `claim_count`, `locked_by`, `locked_until`,
   `due_at`, `item_position`, attempts), partial index for claimable tasks.
-- Run creation: experiment file → validated model → run + tasks in one transaction, items shuffled
+- [ ] Run creation: experiment file → validated model → run + tasks in one transaction, items shuffled
   with a stored seed.
-- Claim query (`SKIP LOCKED`, ordered by item position), fenced completion and retry scheduling.
-- Worker loop with `TaskGroup`, heartbeat task, local lease deadline, cancellation on lease loss.
-- Crash-loop cap (`max_claims`).
-- Mock provider: latency distribution, `5xx`, timeouts.
-- Chaos test: N workers, random `kill -9`, assert 0 lost tasks and no double-accepted results.
+- [ ] Claim query (`SKIP LOCKED`, ordered by item position), fenced completion and retry scheduling.
+- [ ] Worker loop with `TaskGroup`, heartbeat task, local lease deadline, cancellation on lease loss.
+- [ ] Crash-loop cap (`max_claims`).
+- [ ] Mock provider: latency distribution, `5xx`, timeouts.
+- [ ] Chaos test: N workers, random `kill -9`, assert 0 lost tasks and no double-accepted results.
 
 ## Later
 See `docs/ROADMAP.md` for M2–M7.

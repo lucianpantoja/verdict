@@ -87,7 +87,11 @@ Open points:
 - Claimable: `status = 'pending' AND due_at ≤ now()`, or `status = 'in_flight' AND locked_until < now()`.
 - Order: `(item_position, variant, sample_index)`, so an interrupted run leaves complete pairs over a
   random subset of items (ADR 0002).
-- Served by a partial index; exact definition TBD (M1).
+- Served by the partial index `tasks_claimable_idx` on `(item_position, variant, sample_index)`
+  `WHERE status IN ('pending', 'in_flight')`. The time conditions stay in the query: an index
+  predicate must be immutable, so it cannot use `now()`.
+- Enforced by the schema: `in_flight` if and only if `locked_by` and `locked_until` are set; a
+  `failed` task has a `failure_reason`; one task per `(run_id, item_position, variant, sample_index)`.
 
 ### 3.4 Worker-side rules
 - The provider call happens outside any transaction.

@@ -20,6 +20,25 @@ SET default_tablespace = '';
 SET default_table_access_method = heap;
 
 --
+-- Name: runs; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.runs (
+    id uuid DEFAULT gen_random_uuid() NOT NULL,
+    name text NOT NULL,
+    status text DEFAULT 'running'::text NOT NULL,
+    seed bigint NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT runs_status_check CHECK ((status = ANY (ARRAY['running'::text, 'completed'::text, 'cancelled'::text])))
+);
+ALTER TABLE ONLY public.runs ALTER COLUMN id SET (pg_attver=27657960);
+ALTER TABLE ONLY public.runs ALTER COLUMN name SET (pg_attver=27657960);
+ALTER TABLE ONLY public.runs ALTER COLUMN status SET (pg_attver=27657960);
+ALTER TABLE ONLY public.runs ALTER COLUMN seed SET (pg_attver=27657960);
+ALTER TABLE ONLY public.runs ALTER COLUMN created_at SET (pg_attver=27657960);
+
+
+--
 -- Name: schema_migrations; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -30,11 +49,104 @@ ALTER TABLE ONLY public.schema_migrations ALTER COLUMN version SET (pg_attver=26
 
 
 --
+-- Name: tasks; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.tasks (
+    id bigint NOT NULL,
+    run_id uuid NOT NULL,
+    item_position integer NOT NULL,
+    variant text NOT NULL,
+    sample_index integer NOT NULL,
+    status text DEFAULT 'pending'::text NOT NULL,
+    attempts integer DEFAULT 0 NOT NULL,
+    claim_count integer DEFAULT 0 NOT NULL,
+    locked_by text,
+    locked_until timestamp with time zone,
+    due_at timestamp with time zone DEFAULT now() NOT NULL,
+    failure_reason text,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT tasks_counters_non_negative CHECK (((attempts >= 0) AND (claim_count >= 0) AND (item_position >= 0) AND (sample_index >= 0))),
+    CONSTRAINT tasks_failed_has_reason CHECK (((status <> 'failed'::text) OR (failure_reason IS NOT NULL))),
+    CONSTRAINT tasks_lease_iff_in_flight CHECK (((status = 'in_flight'::text) = ((locked_by IS NOT NULL) AND (locked_until IS NOT NULL)))),
+    CONSTRAINT tasks_status_check CHECK ((status = ANY (ARRAY['pending'::text, 'in_flight'::text, 'succeeded'::text, 'failed'::text, 'cancelled'::text])))
+);
+ALTER TABLE ONLY public.tasks ALTER COLUMN id SET (pg_attver=27679704);
+ALTER TABLE ONLY public.tasks ALTER COLUMN run_id SET (pg_attver=27679704);
+ALTER TABLE ONLY public.tasks ALTER COLUMN item_position SET (pg_attver=27679704);
+ALTER TABLE ONLY public.tasks ALTER COLUMN variant SET (pg_attver=27679704);
+ALTER TABLE ONLY public.tasks ALTER COLUMN sample_index SET (pg_attver=27679704);
+ALTER TABLE ONLY public.tasks ALTER COLUMN status SET (pg_attver=27679704);
+ALTER TABLE ONLY public.tasks ALTER COLUMN attempts SET (pg_attver=27679704);
+ALTER TABLE ONLY public.tasks ALTER COLUMN claim_count SET (pg_attver=27679704);
+ALTER TABLE ONLY public.tasks ALTER COLUMN locked_by SET (pg_attver=27679704);
+ALTER TABLE ONLY public.tasks ALTER COLUMN locked_until SET (pg_attver=27679704);
+ALTER TABLE ONLY public.tasks ALTER COLUMN due_at SET (pg_attver=27679704);
+ALTER TABLE ONLY public.tasks ALTER COLUMN failure_reason SET (pg_attver=27679704);
+ALTER TABLE ONLY public.tasks ALTER COLUMN created_at SET (pg_attver=27679704);
+ALTER TABLE ONLY public.tasks ALTER COLUMN updated_at SET (pg_attver=27679704);
+
+
+--
+-- Name: tasks_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+ALTER TABLE public.tasks ALTER COLUMN id ADD GENERATED ALWAYS AS IDENTITY (
+    SEQUENCE NAME public.tasks_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1
+);
+
+
+--
+-- Name: runs runs_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.runs
+    ADD CONSTRAINT runs_pkey PRIMARY KEY (id);
+
+
+--
 -- Name: schema_migrations schema_migrations_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
 ALTER TABLE ONLY public.schema_migrations
     ADD CONSTRAINT schema_migrations_pkey PRIMARY KEY (version);
+
+
+--
+-- Name: tasks tasks_identity_unique; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.tasks
+    ADD CONSTRAINT tasks_identity_unique UNIQUE (run_id, item_position, variant, sample_index);
+
+
+--
+-- Name: tasks tasks_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.tasks
+    ADD CONSTRAINT tasks_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: tasks_claimable_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX tasks_claimable_idx ON public.tasks USING btree (item_position, variant, sample_index) WHERE (status = ANY (ARRAY['pending'::text, 'in_flight'::text]));
+
+
+--
+-- Name: tasks tasks_run_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.tasks
+    ADD CONSTRAINT tasks_run_id_fkey FOREIGN KEY (run_id) REFERENCES public.runs(id) ON DELETE CASCADE;
 
 
 --
@@ -49,4 +161,5 @@ ALTER TABLE ONLY public.schema_migrations
 --
 
 INSERT INTO public.schema_migrations (version) VALUES
-    ('20261202180000');
+    ('20261202180000'),
+    ('20261204123239');

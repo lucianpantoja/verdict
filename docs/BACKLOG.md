@@ -35,7 +35,7 @@ milestone is detailed; later ones are a short preview.
 - [ ] Claim query (`SKIP LOCKED`, ordered by item position), fenced completion and retry scheduling.
 - [ ] Worker loop with `TaskGroup`, heartbeat task, local lease deadline, cancellation on lease loss.
 - [ ] Crash-loop cap (`max_claims`).
-- [ ] Mock provider: latency distribution, `5xx`, timeouts.
+- [x] Mock provider: latency distribution, `5xx`, `429`, timeouts.
 - [ ] Chaos test: N workers, random `kill -9`, assert 0 lost tasks and no double-accepted results.
 
 ## Later

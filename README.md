@@ -42,6 +42,18 @@ An OpenAI-compatible fake LLM provider, used by the tests and the proofs instead
 uv run uvicorn verdict.mock_provider.app:app --port 8001   # API docs at http://localhost:8001/docs
 ```
 
+It can misbehave on purpose, reproducibly (seeded): log-normal latency, `500`/`503`, `429` with
+`Retry-After`, and hangs that answer late. Configure it with `MOCK_FAULTS` (JSON, fields in
+`src/verdict/mock_provider/faults.py`), or force a fault on one request with headers:
+
+```bash
+MOCK_FAULTS='{"seed": 1, "latency_median_ms": 800, "latency_sigma": 0.5, "server_error_rate": 0.05}' \
+  uv run uvicorn verdict.mock_provider.app:app --port 8001
+
+curl -s localhost:8001/v1/chat/completions -H 'content-type: application/json' \
+  -H 'X-Mock-Fault: 429' -d '{"model":"mock-1","messages":[{"role":"user","content":"hi"}]}'
+```
+
 ### Database migrations
 Schema changes are plain SQL files in `db/migrations/`, applied by
 [dbmate](https://github.com/amacneil/dbmate) (see [ADR 0005](docs/adr/0005-explicit-sql-psycopg-and-dbmate.md)).

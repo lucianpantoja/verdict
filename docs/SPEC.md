@@ -25,6 +25,7 @@
 | **Heartbeat** | Periodic, fenced renewal of a worker's leases while its calls are in flight. |
 | **Fencing token** | The `claim_count` returned by a claim. Every later write by that worker must match it. |
 | **Local deadline** | The worker's monotonic-clock estimate of its own lease expiry, minus a safety margin. |
+| **Item index** | 0-based line of an item in its dataset: identifies the item a task evaluates. |
 | **Item position** | Random position of an item in the claim order, drawn from the run's seed. |
 | **Cache key** | `sha256` of the canonical JSON of everything that determines a request (§4.1). |
 | **Single-flight** | At most one in-progress provider call per cache key. |
@@ -91,7 +92,7 @@ Open points:
   `WHERE status IN ('pending', 'in_flight')`. The time conditions stay in the query: an index
   predicate must be immutable, so it cannot use `now()`.
 - Enforced by the schema: `in_flight` if and only if `locked_by` and `locked_until` are set; a
-  `failed` task has a `failure_reason`; one task per `(run_id, item_position, variant, sample_index)`.
+  `failed` task has a `failure_reason`; one task per `(run_id, item_index, variant, sample_index)`.
 
 ### 3.4 Worker-side rules
 - The provider call happens outside any transaction.

@@ -1,5 +1,6 @@
 """Run creation: a run and all its tasks, written in one transaction."""
 
+import random
 from collections.abc import Sequence
 from uuid import UUID
 
@@ -32,7 +33,20 @@ async def create_run(
         assert row is not None
         (run_id,) = row
 
-        # Next: draw item positions with random.Random(seed).shuffle and insert one task per
-        # (item_index, variant, sample_index) with executemany.
+        positions = list(range(n_items))
+        random.Random(seed).shuffle(positions)
+
+        rows = []
+        for item_index in range(n_items):
+            for variant in variants:
+                for sample_index in range(samples_per_item):
+                    rows.append((run_id, item_index, positions[item_index], variant, sample_index))
+
+        cur = conn.cursor()
+        await cur.executemany(
+            "insert into tasks (run_id, item_index, item_position, variant, sample_index)"
+            " values (%s, %s, %s, %s, %s)",
+            rows,
+        )
 
     return run_id

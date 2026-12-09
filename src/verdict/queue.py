@@ -53,3 +53,48 @@ async def claim(
         (worker_id, lease, max_claims, limit),
     )
     return await cur.fetchall()
+
+
+# Every write after the claim is fenced (SPEC §3.2): it only applies if this worker still owns the
+# task with this token. Leaving `in_flight` also clears the lease (tasks_lease_iff_in_flight).
+_FENCE = "where id = %s and status = 'in_flight' and claim_count = %s"
+
+
+async def complete(conn: psycopg.AsyncConnection, task: ClaimedTask) -> bool:
+    """Mark the task succeeded (T4). False if this worker no longer owns it."""
+    cur = await conn.execute(
+        "update tasks set status = 'succeeded', attempts = attempts + 1,"
+        " locked_by = null, locked_until = null, updated_at = now() " + _FENCE,
+        (task.id, task.claim_count),
+    )
+    return cur.rowcount == 1
+
+
+async def retry(
+    conn: psycopg.AsyncConnection,
+    task: ClaimedTask,
+    *,
+    delay: timedelta,
+    consume_attempt: bool,
+) -> bool:
+    """Put the task back to pending, claimable after `delay` (T5 and T6).
+
+    `consume_attempt` is False for a 429, which is the provider's fault, not the task's.
+    False if this worker no longer owns the task.
+    """
+    cur = await conn.execute(
+        "update tasks set status = 'pending', attempts = attempts + %s, due_at = now() + %s,"
+        " locked_by = null, locked_until = null, updated_at = now() " + _FENCE,
+        (1 if consume_attempt else 0, delay, task.id, task.claim_count),
+    )
+    return cur.rowcount == 1
+
+
+async def fail(conn: psycopg.AsyncConnection, task: ClaimedTask, *, reason: str) -> bool:
+    """Mark the task failed for good (T8). False if this worker no longer owns it."""
+    cur = await conn.execute(
+        "update tasks set status = 'failed', failure_reason = %s, attempts = attempts + 1,"
+        " locked_by = null, locked_until = null, updated_at = now() " + _FENCE,
+        (reason, task.id, task.claim_count),
+    )
+    return cur.rowcount == 1

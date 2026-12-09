@@ -4,7 +4,7 @@ from datetime import timedelta
 import psycopg
 import pytest
 
-from verdict.queue import claim
+from verdict.queue import ClaimedTask, claim, complete, fail, retry
 from verdict.runs import create_run
 
 pytestmark = pytest.mark.anyio
@@ -75,3 +75,66 @@ async def test_concurrent_workers_never_claim_the_same_task(
     all_ids = [task_id for ids in results for task_id in ids]
     assert len(all_ids) == 100
     assert len(set(all_ids)) == 100
+
+
+ONE_TASK = {**RUN, "n_items": 1, "variants": ["a"]}
+
+
+async def claim_one(db: psycopg.AsyncConnection) -> ClaimedTask:
+    await create_run(db, **ONE_TASK)
+    [task] = await claim(db, worker_id="w1", limit=1, lease=LEASE, max_claims=5)
+    return task
+
+
+async def task_row(db: psycopg.AsyncConnection) -> tuple:
+    cur = await db.execute(
+        "select status, attempts, locked_by, failure_reason, due_at > now() from tasks"
+    )
+    row = await cur.fetchone()
+    assert row is not None
+    return row
+
+
+async def test_complete_marks_succeeded_and_clears_the_lease(db: psycopg.AsyncConnection) -> None:
+    task = await claim_one(db)
+
+    assert await complete(db, task)
+    assert await task_row(db) == ("succeeded", 1, None, None, False)
+    assert not await complete(db, task)  # no longer in flight
+
+
+async def test_a_stale_owner_cannot_write(db: psycopg.AsyncConnection) -> None:
+    stale = await claim_one(db)
+    await db.execute("update tasks set locked_until = now() - interval '1 second'")
+    [owner] = await claim(db, worker_id="w2", limit=1, lease=LEASE, max_claims=5)
+
+    assert not await complete(db, stale)
+    assert not await retry(db, stale, delay=timedelta(0), consume_attempt=True)
+    assert not await fail(db, stale, reason="late")
+    assert await complete(db, owner)
+
+
+async def test_retry_waits_for_the_delay(db: psycopg.AsyncConnection) -> None:
+    task = await claim_one(db)
+
+    assert await retry(db, task, delay=timedelta(seconds=60), consume_attempt=True)
+    assert await task_row(db) == ("pending", 1, None, None, True)
+    assert await claim(db, worker_id="w1", limit=1, lease=LEASE, max_claims=5) == []
+
+
+async def test_a_rate_limit_retry_does_not_consume_an_attempt(
+    db: psycopg.AsyncConnection,
+) -> None:
+    task = await claim_one(db)
+
+    assert await retry(db, task, delay=timedelta(0), consume_attempt=False)
+    assert (await task_row(db))[1] == 0
+    [again] = await claim(db, worker_id="w1", limit=1, lease=LEASE, max_claims=5)
+    assert again.claim_count == 2
+
+
+async def test_fail_records_the_reason(db: psycopg.AsyncConnection) -> None:
+    task = await claim_one(db)
+
+    assert await fail(db, task, reason="permanent: 400")
+    assert await task_row(db) == ("failed", 1, None, "permanent: 400", False)

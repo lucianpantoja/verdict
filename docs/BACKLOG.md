@@ -32,7 +32,7 @@ milestone is detailed; later ones are a short preview.
   `due_at`, `item_position`, attempts), partial index for claimable tasks.
 - [ ] Run creation: experiment file → validated model → run + tasks in one transaction, items shuffled
   with a stored seed.
-- [ ] Claim query (`SKIP LOCKED`, ordered by item position), fenced completion and retry scheduling.
+- [x] Claim query (`SKIP LOCKED`, ordered by item position), fenced completion and retry scheduling.
 - [ ] Worker loop with `TaskGroup`, heartbeat task, local lease deadline, cancellation on lease loss.
 - [ ] Crash-loop cap (`max_claims`).
 - [x] Mock provider: latency distribution, `5xx`, `429`, timeouts.

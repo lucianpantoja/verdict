@@ -68,7 +68,9 @@ CREATE TABLE public.tasks (
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     updated_at timestamp with time zone DEFAULT now() NOT NULL,
     item_index integer NOT NULL,
+    expired_leases integer DEFAULT 0 NOT NULL,
     CONSTRAINT tasks_counters_non_negative CHECK (((attempts >= 0) AND (claim_count >= 0) AND (item_position >= 0) AND (sample_index >= 0))),
+    CONSTRAINT tasks_expired_leases_non_negative CHECK ((expired_leases >= 0)),
     CONSTRAINT tasks_failed_has_reason CHECK (((status <> 'failed'::text) OR (failure_reason IS NOT NULL))),
     CONSTRAINT tasks_item_index_non_negative CHECK ((item_index >= 0)),
     CONSTRAINT tasks_lease_iff_in_flight CHECK (((status = 'in_flight'::text) = ((locked_by IS NOT NULL) AND (locked_until IS NOT NULL)))),
@@ -89,6 +91,7 @@ ALTER TABLE ONLY public.tasks ALTER COLUMN failure_reason SET (pg_attver=2767970
 ALTER TABLE ONLY public.tasks ALTER COLUMN created_at SET (pg_attver=27679704);
 ALTER TABLE ONLY public.tasks ALTER COLUMN updated_at SET (pg_attver=27679704);
 ALTER TABLE ONLY public.tasks ALTER COLUMN item_index SET (pg_attver=39828344);
+ALTER TABLE ONLY public.tasks ALTER COLUMN expired_leases SET (pg_attver=142769256);
 
 
 --
@@ -166,4 +169,5 @@ ALTER TABLE ONLY public.tasks
 INSERT INTO public.schema_migrations (version) VALUES
     ('20261202180000'),
     ('20261204123239'),
-    ('20261206004258');
+    ('20261206004258'),
+    ('20261209221741');

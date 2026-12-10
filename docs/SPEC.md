@@ -41,7 +41,7 @@
 | `lease` | 30 s | ADR 0002 |
 | `heartbeat_interval` | `lease / 3` | ADR 0002 |
 | `local_deadline_margin` | 2 s | ADR 0002 |
-| `max_claims` | 5 | ADR 0002 |
+| `max_lease_expiries` | 5 | ADR 0002 |
 | `max_attempts` | TBD (M1) | — |
 | Backoff | Exponential with full jitter; base and cap TBD (M1) | DESIGN F6 |
 | `alpha` | 0.05 | ADR 0006 |
@@ -69,23 +69,25 @@ rows means the worker lost the task; it discards its result and does not retry t
 | # | From | To | Trigger | Effect |
 |---|---|---|---|---|
 | T1 | `pending` (due) | `in_flight` | Claim | `claim_count += 1`, `locked_by`, `locked_until = now() + lease` |
-| T2 | `in_flight` (lease expired) | `in_flight` | Claim by another worker | Same as T1; the old owner's token is now stale |
+| T2 | `in_flight` (lease expired) | `in_flight` | Claim by another worker | Same as T1, plus `expired_leases += 1`; the old owner's token is now stale |
 | T3 | `in_flight` | `in_flight` | Heartbeat | `locked_until = now() + lease` (fenced, batched) |
 | T4 | `in_flight` | `succeeded` | Response cached and scored | Score stored; lease cleared |
 | T5 | `in_flight` | `pending` | Retryable error (`5xx`, timeout) with attempts left | `due_at = now() + backoff`; attempt consumed |
 | T6 | `in_flight` | `pending` | `429` / `Retry-After` | `due_at` after the pause; attempt **not** consumed |
 | T7 | `in_flight` | `pending` | Cache key `in_progress` with a live owner | Deferred; attempt **not** consumed |
 | T8 | `in_flight` | `failed` | Permanent error (`4xx`) or attempts exhausted | Reason recorded |
-| T9 | `pending` / `in_flight` (expired) | `failed` | Claim when `claim_count = max_claims` | Reason `crash_loop`; never claimed again |
+| T9 | `in_flight` (lease expired) | `failed` | Crash-loop sweep, when this expiry is the `max_lease_expiries`-th | `expired_leases += 1`, reason `crash_loop`; never claimed again |
 | T10 | `pending` | `cancelled` | Budget exhausted or run cancelled | — |
 
 Open points:
-- T9: is `crash_loop` checked at claim time, or does the claim filter skip such rows and a sweeper
-  fail them? TBD (M1).
 - T10 for `in_flight` tasks: let them finish, or cancel the call? TBD (M2, with budgets).
 
 ### 3.3 Claim order and claimability
-- Claimable: `status = 'pending' AND due_at ≤ now()`, or `status = 'in_flight' AND locked_until < now()`.
+- Claimable: `status = 'pending' AND due_at ≤ now()`, or `status = 'in_flight' AND locked_until < now()`
+  when this expiry is not yet the `max_lease_expiries`-th (`expired_leases + 1 < max_lease_expiries`).
+  The expired tasks that are excluded are failed by the crash-loop sweep (T9), so an expired task is
+  either claimable or sweepable, never stuck.
+- `claim_count` is not capped: it grows on every claim, ordinary retries included.
 - Order: `(item_position, variant, sample_index)`, so an interrupted run leaves complete pairs over a
   random subset of items (ADR 0002).
 - Served by the partial index `tasks_claimable_idx` on `(item_position, variant, sample_index)`
@@ -102,7 +104,7 @@ Open points:
 
 ### 3.5 Invariants
 - **I1** A task has at most one accepted result (fencing).
-- **I2** No task stays non-terminal forever while workers are alive (lease expiry + `max_claims`).
+- **I2** No task stays non-terminal forever while workers are alive (lease expiry + `max_lease_expiries`).
 - **I3** `claim_count` never decreases.
 - **I4** Every attempt is recorded, including those whose result was discarded by fencing.
 

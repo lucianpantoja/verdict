@@ -122,3 +122,12 @@ async def fail_crash_loops(conn: psycopg.AsyncConnection, *, max_lease_expiries:
         (max_lease_expiries,),
     )
     return cur.rowcount
+
+
+async def renew(conn: psycopg.AsyncConnection, task: ClaimedTask, *, lease: timedelta) -> bool:
+    """Extend this worker's lease on the task (T3). False if the lease was lost."""
+    cur = await conn.execute(
+        "update tasks set locked_until = now() + %s, updated_at = now() " + _FENCE,
+        (lease, task.id, task.claim_count),
+    )
+    return cur.rowcount == 1

@@ -35,9 +35,11 @@ We will use a `tasks` table in PostgreSQL as the queue.
   only by a confirmed renewal. When the deadline passes, the worker cancels the call on its own:
   *if ownership is uncertain, behave as if it was lost*. Correctness is already guaranteed by
   fencing; this bounds duplicate spend.
-- **Crash-loop cap.** `claim_count` is also capped (`max_claims`, default 5), separately from the
-  attempt budget, which only counts failures the worker observed. A task claimed `max_claims` times
-  without finishing becomes `failed` with reason `crash_loop` and is never claimed again.
+- **Crash-loop cap.** Expired leases are counted per task (`expired_leases`), separately from the
+  attempt budget, which only counts failures the worker observed, and from `claim_count`, which also
+  grows on ordinary retries. A task whose lease expires `max_lease_expiries` times (default 5)
+  becomes `failed` with reason `crash_loop` and is never claimed again. *(Amended 2026-12-09: the
+  first version capped `claim_count`, which a `429` storm alone would exhaust.)*
 - **Pair-preserving order.** At run creation every item gets a random position, drawn from a seed
   stored on the run. The claim orders by `(item_position, variant, sample)`, so all variants of an
   item run together. A run interrupted early (budget, cancellation) leaves mostly complete pairs over a
@@ -64,7 +66,7 @@ We will use a `tasks` table in PostgreSQL as the queue.
 - Heartbeats add one batched `UPDATE` per worker every `lease / 3` — negligible at this scale.
 - The worker needs a heartbeat task, a local deadline and cancellation on lease loss: an asyncio
   design point (structured concurrency with `TaskGroup`, cancellation safety).
-- A crashing input fails once per `max_claims` instead of taking down workers forever.
+- A crashing input fails after `max_lease_expiries` crashes instead of taking down workers forever.
 - The item position must be indexed together with the due timestamp for the claim to stay cheap.
 - Throughput ceiling is Postgres write capacity; far above what provider rate limits allow.
 - Measured by proof P1 in `docs/DESIGN.md`.

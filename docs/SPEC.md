@@ -42,8 +42,8 @@
 | `heartbeat_interval` | `lease / 3` | ADR 0002 |
 | `local_deadline_margin` | 2 s | ADR 0002 |
 | `max_lease_expiries` | 5 | ADR 0002 |
-| `max_attempts` | TBD (M1) | — |
-| Backoff | Exponential with full jitter; base and cap TBD (M1) | DESIGN F6 |
+| `max_attempts` | 4 (a `429` never consumes one) | `retry_policy.RetryPolicy` |
+| Backoff | Exponential with full jitter: uniform in `[0, min(60 s, 1 s · 2^attempts)]`, at least `Retry-After` | DESIGN F6 |
 | `alpha` | 0.05 | ADR 0006 |
 | Missing-rate threshold | 5% | ADR 0006 |
 | Bootstrap resamples | 10,000, seeded | ADR 0006 |

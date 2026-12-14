@@ -4,7 +4,7 @@ from datetime import timedelta
 import psycopg
 import pytest
 
-from verdict.queue import ClaimedTask, claim, complete, fail, fail_crash_loops, retry
+from verdict.queue import ClaimedTask, claim, complete, fail, fail_crash_loops, renew, retry
 from verdict.runs import create_run
 
 pytestmark = pytest.mark.anyio
@@ -169,3 +169,22 @@ async def test_a_live_lease_is_never_swept(db: psycopg.AsyncConnection) -> None:
     await claim(db, worker_id="w1", limit=1, lease=LEASE, max_lease_expiries=5)
 
     assert await fail_crash_loops(db, max_lease_expiries=5) == 0
+
+
+async def test_renew_extends_the_lease(db: psycopg.AsyncConnection) -> None:
+    await create_run(db, **ONE_TASK)
+    [task] = await claim(
+        db, worker_id="w1", limit=1, lease=timedelta(seconds=1), max_lease_expiries=5
+    )
+
+    assert await renew(db, task, lease=LEASE)
+    cur = await db.execute("select locked_until > now() + interval '20 seconds' from tasks")
+    assert await cur.fetchone() == (True,)
+
+
+async def test_a_stale_owner_cannot_renew(db: psycopg.AsyncConnection) -> None:
+    stale = await claim_one(db)
+    await expire_leases(db)
+    await claim(db, worker_id="w2", limit=1, lease=LEASE, max_lease_expiries=5)
+
+    assert not await renew(db, stale, lease=LEASE)

@@ -30,13 +30,15 @@ milestone is detailed; later ones are a short preview.
 ## M1 — Durable execution (preview, target 2026-12-10)
 - [x] First real migration: `runs`, `tasks` (status, `claim_count`, `locked_by`, `locked_until`,
   `due_at`, `item_position`, attempts), partial index for claimable tasks.
-- [ ] Run creation: experiment file → validated model → run + tasks in one transaction, items shuffled
-  with a stored seed.
+- [x] Run creation: run + tasks in one transaction, items shuffled with a stored seed (`create_run`).
+- [ ] Experiment file (YAML) and dataset (JSONL) → validated model → `create_run`; real prompts in
+  the provider call (a placeholder until then).
 - [x] Claim query (`SKIP LOCKED`, ordered by item position), fenced completion and retry scheduling.
-- [ ] Worker loop with `TaskGroup`, heartbeat task, local lease deadline, cancellation on lease loss.
+- [x] Worker loop with `TaskGroup`, heartbeat task, local lease deadline, cancellation on lease loss.
 - [x] Crash-loop cap (`expired_leases`, `max_lease_expiries`).
 - [x] Mock provider: latency distribution, `5xx`, `429`, timeouts.
-- [ ] Chaos test: N workers, random `kill -9`, assert 0 lost tasks and no double-accepted results.
+- [x] Chaos test: N workers crashing (task cancellation) and losing leases at random against a faulty
+  mock, assert 0 lost tasks and no double-accepted results. Real processes and `kill -9`: proof P1 (M6).
 
 ## Later
 See `docs/ROADMAP.md` for M2–M7.

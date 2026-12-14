@@ -18,6 +18,7 @@ class ClaimedTask:
     variant: str
     sample_index: int
     claim_count: int
+    attempts: int
 
 
 async def claim(
@@ -48,7 +49,7 @@ async def claim(
             limit %s
             for update skip locked
         )
-        returning id, run_id, item_index, variant, sample_index, claim_count
+        returning id, run_id, item_index, variant, sample_index, claim_count, attempts
         """,
         (worker_id, lease, max_lease_expiries, limit),
     )

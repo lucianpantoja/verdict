@@ -1,6 +1,7 @@
 """The worker: run claimed tasks under a lease, then record what happened (SPEC §3, ADR 0002)."""
 
 import asyncio
+import contextlib
 import random
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
@@ -8,7 +9,7 @@ from datetime import timedelta
 
 import psycopg
 
-from verdict.queue import ClaimedTask, complete, fail, renew, retry
+from verdict.queue import ClaimedTask, claim, complete, fail, fail_crash_loops, renew, retry
 from verdict.retry_policy import Complete, Decision, Fail, Outcome, Retry, RetryPolicy, decide
 
 Call = Callable[[ClaimedTask], Awaitable[Outcome]]
@@ -84,3 +85,44 @@ async def run_task(
         return None
     decision = decide(call_task.result(), attempts=task.attempts, policy=settings.retry, rng=rng)
     return decision if await apply(conn, task, decision) else None
+
+
+OnDone = Callable[[ClaimedTask, Decision | None], None]
+
+
+async def worker_loop(
+    conn: psycopg.AsyncConnection,
+    call: Call,
+    *,
+    worker_id: str,
+    settings: WorkerSettings,
+    rng: random.Random,
+    stop: asyncio.Event,
+    on_done: OnDone | None = None,
+) -> None:
+    """Claim and run batches of tasks until `stop` is set; the current batch is always finished.
+
+    `on_done` sees every task's recorded decision (None if the lease was lost).
+    """
+    while not stop.is_set():
+        await fail_crash_loops(conn, max_lease_expiries=settings.max_lease_expiries)
+        batch = await claim(
+            conn,
+            worker_id=worker_id,
+            limit=settings.batch_size,
+            lease=settings.lease,
+            max_lease_expiries=settings.max_lease_expiries,
+        )
+        if not batch:
+            with contextlib.suppress(TimeoutError):  # nothing to do: wait, but wake up on stop
+                await asyncio.wait_for(stop.wait(), settings.idle_sleep.total_seconds())
+            continue
+
+        async def run_one(task: ClaimedTask) -> None:
+            decision = await run_task(conn, task, call, settings=settings, rng=rng)
+            if on_done is not None:
+                on_done(task, decision)
+
+        async with asyncio.TaskGroup() as tg:
+            for task in batch:
+                tg.create_task(run_one(task))

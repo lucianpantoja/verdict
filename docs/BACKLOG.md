@@ -31,8 +31,8 @@ milestone is detailed; later ones are a short preview.
 - [x] First real migration: `runs`, `tasks` (status, `claim_count`, `locked_by`, `locked_until`,
   `due_at`, `item_position`, attempts), partial index for claimable tasks.
 - [x] Run creation: run + tasks in one transaction, items shuffled with a stored seed (`create_run`).
-- [ ] Experiment file (YAML) and dataset (JSONL) → validated model → `create_run`; real prompts in
-  the provider call (a placeholder until then).
+- [x] Experiment file (YAML) and dataset (JSONL) → validated model → `start_run`; prompts rendered
+  once at run creation and sent by the provider call.
 - [x] Claim query (`SKIP LOCKED`, ordered by item position), fenced completion and retry scheduling.
 - [x] Worker loop with `TaskGroup`, heartbeat task, local lease deadline, cancellation on lease loss.
 - [x] Crash-loop cap (`expired_leases`, `max_lease_expiries`).

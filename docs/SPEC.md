@@ -144,8 +144,24 @@ immediately, or leave it to the stale-owner check (C3)? TBD (M2).
 - Never an **infra failure** (`429`, `5xx`, timeout, dropped connection).
 
 ## 5. Run lifecycle
-TBD (M1–M2): run states, creation in one transaction with all its tasks, cancellation, completion,
-and the stored seed for item positions.
+
+### 5.1 Creation (`experiment.load_experiment`, `experiment.start_run`)
+1. The experiment (YAML) is validated: unknown keys are errors, ≥ 2 variants, names match
+   `^[a-z0-9][a-z0-9_-]*$`, `max_tokens` is required (it bounds a call's worst-case cost, §6).
+2. The dataset (JSONL) is validated line by line: `input` (required), `expected`, `metadata`; no
+   other keys, no blank lines. The item index is the 0-based line number. The dataset is identified by
+   the `sha256` of the file's bytes.
+3. Each variant's prompt (Jinja2, `StrictUndefined`) is rendered for every item, with `input` and
+   `metadata` only: the template never sees `expected`. An undefined name or an empty prompt fails
+   the whole load.
+4. In one transaction: the run (with the validated experiment and the dataset hash), all its tasks
+   (item positions shuffled with the run's seed) and one request body per (item, variant).
+   Samples share their request body; the cache key adds the sample index (§4.1).
+
+Rendering once, at creation, makes a run self-contained: editing the files afterwards does not change
+a run in progress. A claim returns each task with its request body.
+
+TBD (M2): run states, cancellation and completion.
 
 ## 6. Budgets and ledger
 TBD (M2): reservation formula, reconciliation, ledger columns, price table.

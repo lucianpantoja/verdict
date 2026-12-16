@@ -43,7 +43,7 @@ milestone is detailed; later ones are a short preview.
 ## M2 — Cache & cost
 Order agreed on 2026-12-16 (the attempts table moved after the cache key).
 
-- [ ] **Cache key** (M2.2): canonical JSON + `sha256`, a pure function; property tests (hypothesis).
+- [x] **Cache key** (M2.2): canonical JSON + `sha256`, a pure function; property tests (hypothesis).
 - [ ] **Attempts table** (M2.1, carried over from M1): every try with its outcome, HTTP status and
   latency. Deferred to after the cache key; must land before the ledger.
 - [ ] **Cache table and single-flight** (M2.3): C1–C3, T7 deferred, and the open point in SPEC §4.3.

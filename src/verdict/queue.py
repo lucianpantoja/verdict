@@ -1,7 +1,8 @@
 """The task queue: claim, heartbeat and fenced completion (SPEC §3)."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import timedelta
+from typing import Any
 from uuid import UUID
 
 import psycopg
@@ -10,7 +11,10 @@ from psycopg.rows import class_row
 
 @dataclass(frozen=True)
 class ClaimedTask:
-    """A task this worker now owns. `claim_count` is the fencing token for every later write."""
+    """A task this worker now owns. `claim_count` is the fencing token for every later write.
+
+    `request` is the body rendered when the run was created (None for runs made without one).
+    """
 
     id: int
     run_id: UUID
@@ -19,6 +23,7 @@ class ClaimedTask:
     sample_index: int
     claim_count: int
     attempts: int
+    request: dict[str, Any] | None = field(default=None, compare=False, repr=False)
 
 
 async def claim(
@@ -49,7 +54,11 @@ async def claim(
             limit %s
             for update skip locked
         )
-        returning id, run_id, item_index, variant, sample_index, claim_count, attempts
+        returning id, run_id, item_index, variant, sample_index, claim_count, attempts,
+            (select body from requests r
+             where r.run_id = tasks.run_id
+               and r.item_index = tasks.item_index
+               and r.variant = tasks.variant) as request
         """,
         (worker_id, lease, max_lease_expiries, limit),
     )

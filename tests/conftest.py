@@ -1,5 +1,6 @@
+import json
 import os
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncIterator, Callable, Iterator
 from pathlib import Path
 
 import psycopg
@@ -56,5 +57,34 @@ def database_url() -> Iterator[str]:
 async def db(database_url: str) -> AsyncIterator[psycopg.AsyncConnection]:
     """An autocommit connection to an empty schema (tables truncated before each test)."""
     async with await psycopg.AsyncConnection.connect(database_url, autocommit=True) as conn:
-        await conn.execute("truncate runs, tasks restart identity cascade")
+        await conn.execute("truncate runs, tasks, requests restart identity cascade")
         yield conn
+
+
+@pytest.fixture
+def write_experiment(tmp_path: Path) -> Callable[..., Path]:
+    """Write an experiment with `n_items` items and one `mock-<variant>` variant per name."""
+
+    def write(*, n_items: int, variants: tuple[str, ...] = ("a", "b"), samples: int = 1) -> Path:
+        (tmp_path / "prompt.j2").write_text("Answer briefly.\n\n{{ input }}\n")
+        lines = [json.dumps({"input": f"question {i}", "expected": i}) for i in range(n_items)]
+        (tmp_path / "dataset.jsonl").write_text("\n".join(lines) + "\n")
+        experiment = {
+            "name": "test",
+            "seed": 1,
+            "dataset": "dataset.jsonl",
+            "samples_per_item": samples,
+            "variants": {
+                name: {
+                    "model": f"mock-{name}",
+                    "params": {"max_tokens": 32},
+                    "prompt": "prompt.j2",
+                }
+                for name in variants
+            },
+        }
+        path = tmp_path / "experiment.yaml"
+        path.write_text(json.dumps(experiment))  # JSON is valid YAML
+        return path
+
+    return write

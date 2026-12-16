@@ -20,6 +20,23 @@ SET default_tablespace = '';
 SET default_table_access_method = heap;
 
 --
+-- Name: requests; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.requests (
+    run_id uuid NOT NULL,
+    item_index integer NOT NULL,
+    variant text NOT NULL,
+    body jsonb NOT NULL,
+    CONSTRAINT requests_item_index_check CHECK ((item_index >= 0))
+);
+ALTER TABLE ONLY public.requests ALTER COLUMN run_id SET (pg_attver=773465880);
+ALTER TABLE ONLY public.requests ALTER COLUMN item_index SET (pg_attver=773465880);
+ALTER TABLE ONLY public.requests ALTER COLUMN variant SET (pg_attver=773465880);
+ALTER TABLE ONLY public.requests ALTER COLUMN body SET (pg_attver=773465880);
+
+
+--
 -- Name: runs; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -29,6 +46,9 @@ CREATE TABLE public.runs (
     status text DEFAULT 'running'::text NOT NULL,
     seed bigint NOT NULL,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
+    experiment jsonb,
+    dataset_sha256 text,
+    CONSTRAINT runs_dataset_sha256_hex CHECK ((dataset_sha256 ~ '^[0-9a-f]{64}$'::text)),
     CONSTRAINT runs_status_check CHECK ((status = ANY (ARRAY['running'::text, 'completed'::text, 'cancelled'::text])))
 );
 ALTER TABLE ONLY public.runs ALTER COLUMN id SET (pg_attver=27657960);
@@ -36,6 +56,8 @@ ALTER TABLE ONLY public.runs ALTER COLUMN name SET (pg_attver=27657960);
 ALTER TABLE ONLY public.runs ALTER COLUMN status SET (pg_attver=27657960);
 ALTER TABLE ONLY public.runs ALTER COLUMN seed SET (pg_attver=27657960);
 ALTER TABLE ONLY public.runs ALTER COLUMN created_at SET (pg_attver=27657960);
+ALTER TABLE ONLY public.runs ALTER COLUMN experiment SET (pg_attver=773451056);
+ALTER TABLE ONLY public.runs ALTER COLUMN dataset_sha256 SET (pg_attver=773451568);
 
 
 --
@@ -109,6 +131,14 @@ ALTER TABLE public.tasks ALTER COLUMN id ADD GENERATED ALWAYS AS IDENTITY (
 
 
 --
+-- Name: requests requests_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.requests
+    ADD CONSTRAINT requests_pkey PRIMARY KEY (run_id, item_index, variant);
+
+
+--
 -- Name: runs runs_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -148,6 +178,14 @@ CREATE INDEX tasks_claimable_idx ON public.tasks USING btree (item_position, var
 
 
 --
+-- Name: requests requests_run_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.requests
+    ADD CONSTRAINT requests_run_id_fkey FOREIGN KEY (run_id) REFERENCES public.runs(id) ON DELETE CASCADE;
+
+
+--
 -- Name: tasks tasks_run_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -170,4 +208,5 @@ INSERT INTO public.schema_migrations (version) VALUES
     ('20261202180000'),
     ('20261204123239'),
     ('20261206004258'),
-    ('20261209221741');
+    ('20261209221741'),
+    ('20261214200000');

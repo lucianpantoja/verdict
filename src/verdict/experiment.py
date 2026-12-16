@@ -15,7 +15,15 @@ import jinja2
 import psycopg
 import yaml
 from psycopg.types.json import Jsonb
-from pydantic import BaseModel, ConfigDict, Field, JsonValue, StringConstraints, ValidationError
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    JsonValue,
+    StringConstraints,
+    ValidationError,
+    field_validator,
+)
 
 from verdict.runs import create_run
 
@@ -31,6 +39,13 @@ class Params(BaseModel):
 
     temperature: float = Field(default=1.0, ge=0, le=2)
     max_tokens: int = Field(gt=0)  # required: a call's worst-case cost depends on it (budgets, M2)
+
+    @field_validator("temperature")
+    @classmethod
+    def _no_negative_zero(cls, value: float) -> float:
+        # `ge=0` accepts -0.0, but jsonb has no negative zero: it would come back as 0.0 and the
+        # cache key computed before storing would not match the one computed after (SPEC 4.1).
+        return value + 0.0  # -0.0 + 0.0 == 0.0
 
 
 class Variant(BaseModel):
@@ -88,6 +103,10 @@ def load_experiment(path: Path) -> LoadedExperiment:
         for index, item in enumerate(items):
             requests[index, name] = _render(variant, template, item, where=f"item {index}, {name}")
 
+    _check_storable(experiment.model_dump(mode="json"), where=str(path))
+    for (index, name), body in requests.items():
+        _check_storable(body, where=f"item {index}, {name}")
+
     return LoadedExperiment(
         experiment=experiment,
         items=items,
@@ -121,6 +140,19 @@ async def start_run(conn: psycopg.AsyncConnection, loaded: LoadedExperiment) -> 
             ],
         )
     return run_id
+
+
+def _check_storable(value: object, *, where: str) -> None:
+    """Postgres `text` and `jsonb` reject the NUL character: fail here with a clear message."""
+    if isinstance(value, str) and "\x00" in value:
+        raise ExperimentError(f"{where}: NUL character (\\u0000) is not allowed")
+    if isinstance(value, dict):
+        for key, item in value.items():
+            _check_storable(key, where=where)
+            _check_storable(item, where=where)
+    if isinstance(value, list):
+        for item in value:
+            _check_storable(item, where=where)
 
 
 def _read_bytes(path: Path) -> bytes:

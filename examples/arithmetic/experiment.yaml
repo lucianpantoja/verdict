@@ -1,0 +1,14 @@
+# Two prompts for the same model, against the mock provider (`mock-*` models).
+name: arithmetic-cot-vs-direct
+seed: 20261214
+dataset: dataset.jsonl
+samples_per_item: 2
+variants:
+  direct:
+    model: mock-small
+    params: { temperature: 0.7, max_tokens: 16 }
+    prompt: prompts/direct.j2
+  cot:
+    model: mock-small
+    params: { temperature: 0.7, max_tokens: 256 }
+    prompt: prompts/cot.j2

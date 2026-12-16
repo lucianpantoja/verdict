@@ -6,18 +6,20 @@ Asserts the queue's guarantees: no task is lost, and no task has more than one a
 import asyncio
 import random
 from collections import Counter
+from collections.abc import Callable
 from datetime import timedelta
+from pathlib import Path
 
 import httpx
 import psycopg
 import pytest
 
+from verdict.experiment import load_experiment, start_run
 from verdict.mock_provider.app import create_app
 from verdict.mock_provider.faults import FaultConfig
 from verdict.provider import provider_call
 from verdict.queue import ClaimedTask
 from verdict.retry_policy import Complete, Decision, Fail, RetryPolicy
-from verdict.runs import create_run
 from verdict.worker import WorkerSettings, worker_loop
 
 pytestmark = pytest.mark.anyio
@@ -54,9 +56,9 @@ async def remaining(db: psycopg.AsyncConnection) -> int:
 
 
 async def test_workers_crashing_at_random_lose_nothing_and_never_double_accept(
-    db: psycopg.AsyncConnection, database_url: str
+    db: psycopg.AsyncConnection, database_url: str, write_experiment: Callable[..., Path]
 ) -> None:
-    await create_run(db, name="chaos", seed=1, n_items=40, variants=["a", "b"], samples_per_item=1)
+    await start_run(db, load_experiment(write_experiment(n_items=40, variants=("a", "b"))))
     rng = random.Random(42)
     accepted: Counter[int] = Counter()  # task id -> accepted terminal results
 

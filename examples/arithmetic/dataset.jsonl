@@ -1,0 +1,6 @@
+{"input": "What is 17 + 25?", "expected": 42}
+{"input": "What is 9 * 8?", "expected": 72}
+{"input": "What is 144 / 12?", "expected": 12}
+{"input": "What is 1000 - 357?", "expected": 643}
+{"input": "What is 13 * 13?", "expected": 169, "metadata": {"difficulty": "hard"}}
+{"input": "What is 2 ** 10?", "expected": 1024, "metadata": {"difficulty": "hard"}}

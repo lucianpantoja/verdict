@@ -1,4 +1,5 @@
 import asyncio
+from dataclasses import replace
 from datetime import timedelta
 from uuid import uuid4
 
@@ -13,8 +14,16 @@ from verdict.retry_policy import Permanent, Retryable, Succeeded
 
 pytestmark = pytest.mark.anyio
 
+BODY = {"model": "mock-a", "messages": [{"role": "user", "content": "q"}], "max_tokens": 8}
 TASK = ClaimedTask(
-    id=1, run_id=uuid4(), item_index=0, variant="a", sample_index=0, claim_count=1, attempts=0
+    id=1,
+    run_id=uuid4(),
+    item_index=0,
+    variant="a",
+    sample_index=0,
+    claim_count=1,
+    attempts=0,
+    request=BODY,
 )
 
 
@@ -48,3 +57,7 @@ async def test_a_call_that_hangs_times_out() -> None:
 
 def test_other_4xx_are_permanent() -> None:
     assert classify(httpx.Response(400)) == Permanent("http 400")
+
+
+async def test_a_task_without_a_request_body_is_permanent() -> None:
+    assert await outcome_with(replace(TASK, request=None)) == Permanent("no request body")

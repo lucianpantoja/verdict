@@ -30,20 +30,16 @@ def classify(response: httpx.Response) -> Outcome:
 
 
 def provider_call(client: httpx.AsyncClient, *, timeout: timedelta) -> Call:
-    """A `Call` that sends the task to `/v1/chat/completions`, giving up after `timeout`.
-
-    The variant names the model (`mock-<variant>` against the mock provider). The prompt is a
-    placeholder until datasets are loaded.
+    """A `Call` that sends the task's request body to `/v1/chat/completions`, giving up after
+    `timeout`. The body was rendered when the run was created (`experiment.start_run`).
     """
 
     async def call(task: ClaimedTask) -> Outcome:
-        body = {
-            "model": f"mock-{task.variant}",
-            "messages": [{"role": "user", "content": f"item {task.item_index}"}],
-        }
+        if task.request is None:
+            return Permanent("no request body")
         try:
             async with asyncio.timeout(timeout.total_seconds()):
-                response = await client.post("/v1/chat/completions", json=body)
+                response = await client.post("/v1/chat/completions", json=task.request)
         except TimeoutError:
             return Retryable("timeout")
         except httpx.TransportError as exc:

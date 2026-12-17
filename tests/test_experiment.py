@@ -1,5 +1,6 @@
 import hashlib
 import json
+import math
 from collections.abc import Callable
 from datetime import timedelta
 from pathlib import Path
@@ -7,7 +8,7 @@ from pathlib import Path
 import psycopg
 import pytest
 
-from verdict.experiment import ExperimentError, load_experiment, start_run
+from verdict.experiment import ExperimentError, Params, load_experiment, start_run
 from verdict.queue import claim
 
 EXAMPLE = Path(__file__).parent.parent / "examples" / "arithmetic" / "experiment.yaml"
@@ -141,3 +142,28 @@ async def test_start_run_stores_the_run_its_tasks_and_their_requests(
     )
     assert len(tasks) == 24
     assert all(task.request == loaded.requests[task.item_index, task.variant] for task in tasks)
+
+
+def test_a_negative_zero_temperature_is_stored_as_zero() -> None:
+    # jsonb has no -0.0; normalizing here keeps the cache key equal before and after storing.
+    temperature = Params(temperature=-0.0, max_tokens=1).temperature
+
+    assert math.copysign(1, temperature) == 1
+
+
+@pytest.mark.parametrize(
+    ("file", "text"),
+    [
+        ("dataset.jsonl", '{"input": "a\\u0000b"}\n'),
+        ("prompt.j2", "{{ input }}\u0000"),
+    ],
+)
+def test_a_nul_character_is_rejected(
+    write_experiment: WriteExperiment, file: str, text: str
+) -> None:
+    # Postgres text and jsonb reject NUL: fail at load time, not with a raw database error.
+    path = write_experiment(n_items=1)
+    (path.parent / file).write_text(text)
+
+    with pytest.raises(ExperimentError, match="NUL character"):
+        load_experiment(path)

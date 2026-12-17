@@ -40,5 +40,18 @@ milestone is detailed; later ones are a short preview.
 - [x] Chaos test: N workers crashing (task cancellation) and losing leases at random against a faulty
   mock, assert 0 lost tasks and no double-accepted results. Real processes and `kill -9`: proof P1 (M6).
 
+## M2 — Cache & cost
+Order agreed on 2026-12-16 (the attempts table moved after the cache key).
+
+- [x] **Cache key** (M2.2): canonical JSON + `sha256`, a pure function; property tests (hypothesis).
+- [ ] **Attempts table** (M2.1, carried over from M1): every try with its outcome, HTTP status and
+  latency. Deferred to after the cache key; must land before the ledger.
+- [ ] **Cache table and single-flight** (M2.3): C1–C3, T7 deferred, and the open point in SPEC §4.3.
+- [ ] **Write-ahead and reuse** (M2.4): store the response before completion; the mock gains a
+  billing ledger and `Idempotency-Key`; the chaos test asserts 0 repeat purchases.
+- [ ] **Price table and budget reservations** (M2.5): reserve the worst case, reconcile, release on
+  lease expiry.
+- [ ] **Ledger** (M2.6): append-only, run spend; SPEC §4 and §6 complete.
+
 ## Later
-See `docs/ROADMAP.md` for M2–M7.
+See `docs/ROADMAP.md` for M3–M7.

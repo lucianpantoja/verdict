@@ -115,6 +115,11 @@ Open points:
 computed from the request **after** Pydantic validation (ADR 0003). Canonical JSON: sorted keys, no
 insignificant whitespace, UTF-8, non-finite numbers rejected.
 
+The key is computed both from the body in memory (run creation) and from the body read back from
+`jsonb` (workers), so the two must be identical for every valid input. Two values are not preserved by
+`jsonb` and are therefore handled at validation (§5.1): `-0.0` (normalized to `0.0`) and the NUL
+character (rejected). Implementation: `verdict.cache_key`; the round trip is a property test.
+
 ### 4.2 Row states
 
 | State | Meaning |
@@ -154,6 +159,8 @@ immediately, or leave it to the stale-owner check (C3)? TBD (M2).
 3. Each variant's prompt (Jinja2, `StrictUndefined`) is rendered for every item, with `input` and
    `metadata` only: the template never sees `expected`. An undefined name or an empty prompt fails
    the whole load.
+   Strings containing NUL (`\u0000`) are rejected: Postgres `text` and `jsonb` cannot store them.
+   A `temperature` of `-0.0` is normalized to `0.0` (`jsonb` has no negative zero).
 4. In one transaction: the run (with the validated experiment and the dataset hash), all its tasks
    (item positions shuffled with the run's seed) and one request body per (item, variant).
    Samples share their request body; the cache key adds the sample index (§4.1).

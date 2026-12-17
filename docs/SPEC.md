@@ -141,8 +141,15 @@ A task that finds:
 - `in_progress` with a live owner → T7 (deferred);
 - `in_progress` with a stale owner → C3, then calls the provider.
 
-Open point: after an infra failure the owner holds an `in_progress` row with no response. Delete it
-immediately, or leave it to the stale-owner check (C3)? TBD (M2).
+After an infra failure the owner leaves its `in_progress` row in place (decided 2026-12-16): the retry
+puts its task back to `pending`, so the owner is no longer live and the next task to reach the key
+takes it over (C3), possibly the same task under a new `claim_count`. A crash and an infra failure
+follow the same path; there is no cleanup write.
+
+The owner is **live** iff its task exists, is `in_flight`, has the reservation's `claim_count` and an
+unexpired lease. C1 and C3 are one statement (`insert … on conflict do update … where` the owner is
+not live), so two tasks can never both take over a dead owner (`cache.reserve`). `owner_task_id` has
+no foreign key: the cache outlives runs, and a deleted owner is simply a dead one.
 
 ### 4.4 What is cached
 - Every **model response**, including refusals, wrong answers and unparsable output.

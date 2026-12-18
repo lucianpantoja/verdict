@@ -4,7 +4,7 @@ from datetime import timedelta
 import psycopg
 import pytest
 
-from verdict.cache import Busy, Hit, Reserved, reserve
+from verdict.cache import Busy, Hit, Reserved, reserve, store
 from verdict.queue import ClaimedTask, claim, retry
 from verdict.runs import create_run
 
@@ -124,3 +124,26 @@ async def test_concurrent_takeovers_of_a_dead_owner_have_one_winner(
 
     assert results.count(Reserved()) == 1
     assert results.count(Busy()) == 8
+
+
+async def test_store_completes_the_key(db: psycopg.AsyncConnection) -> None:
+    first, second = await claim_two(db)
+    await reserve(db, KEY, first)
+
+    assert await store(db, KEY, {"answer": 1}, first) == {"answer": 1}
+    assert await reserve(db, KEY, second) == Hit({"answer": 1})
+
+
+async def test_the_first_stored_response_wins(db: psycopg.AsyncConnection) -> None:
+    # A's lease expires mid-call, B takes over; both get paid responses. Whichever arrives first
+    # is stored, and the other task uses it: one response per key, forever.
+    first, second = await claim_two(db)
+    await reserve(db, KEY, first)
+    await db.execute(
+        "update tasks set locked_until = now() - interval '1 second' where id = %s", (first.id,)
+    )
+    await reserve(db, KEY, second)
+
+    assert await store(db, KEY, {"answer": "A"}, first) == {"answer": "A"}
+    assert await store(db, KEY, {"answer": "B"}, second) == {"answer": "A"}
+    assert await owner(db) == (first.id, first.claim_count)  # provenance: who produced it

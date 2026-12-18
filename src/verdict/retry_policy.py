@@ -3,11 +3,14 @@
 import random
 from dataclasses import dataclass
 from datetime import timedelta
+from typing import Any
 
 
 @dataclass(frozen=True)
 class Succeeded:
     """The provider answered (T4). A wrong or refused answer is still a success: it is scored."""
+
+    response: dict[str, Any]  # the provider's response body, stored in the cache
 
 
 @dataclass(frozen=True)

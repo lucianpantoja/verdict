@@ -125,3 +125,57 @@ async def test_invalid_request_is_422(
 async def test_body_that_is_not_json_is_422(client: httpx.AsyncClient) -> None:
     r = await client.post(URL, content=b"not json", headers={"content-type": "application/json"})
     assert r.status_code == 422
+
+
+def billing_client(honor_idempotency: bool) -> httpx.AsyncClient:
+    app = create_app(clock=lambda: NOW, honor_idempotency=honor_idempotency)
+    return httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://mock")
+
+
+async def test_every_success_is_billed() -> None:
+    async with billing_client(honor_idempotency=False) as c:
+        for _ in range(2):
+            await c.post(URL, json=body(), headers={"Idempotency-Key": "k"})
+        ledger = (await c.get("/v1/billing")).json()
+
+    assert len(ledger["calls"]) == 2  # a provider without idempotency charges twice
+    assert ledger["calls"][0] == {
+        "idempotency_key": "k",
+        "model": "mock-1",
+        "prompt_tokens": 2,
+        "completion_tokens": 2,
+    }
+
+
+async def test_errors_are_not_billed() -> None:
+    async with billing_client(honor_idempotency=False) as c:
+        await c.post(URL, json=body(), headers={"X-Mock-Fault": "503"})
+        await c.post(URL, json=body(model="gpt-x"))  # 404
+        ledger = (await c.get("/v1/billing")).json()
+
+    assert ledger["calls"] == []
+
+
+async def test_an_idempotent_repeat_is_replayed_and_not_billed() -> None:
+    async with billing_client(honor_idempotency=True) as c:
+        first = await c.post(URL, json=body(), headers={"Idempotency-Key": "k"})
+        again = await c.post(URL, json=body(), headers={"Idempotency-Key": "k"})
+        other = await c.post(URL, json=body(), headers={"Idempotency-Key": "k2"})
+        ledger = (await c.get("/v1/billing")).json()
+
+    assert again.json() == first.json()
+    assert other.status_code == 200
+    assert [call["idempotency_key"] for call in ledger["calls"]] == ["k", "k2"]
+    assert ledger["replays"] == 1
+
+
+async def test_a_retry_after_an_error_is_processed_again() -> None:
+    async with billing_client(honor_idempotency=True) as c:
+        failed = await c.post(
+            URL, json=body(), headers={"Idempotency-Key": "k", "X-Mock-Fault": "503"}
+        )
+        retried = await c.post(URL, json=body(), headers={"Idempotency-Key": "k"})
+        ledger = (await c.get("/v1/billing")).json()
+
+    assert (failed.status_code, retried.status_code) == (503, 200)  # never replayed as an error
+    assert len(ledger["calls"]) == 1

@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from typing import Any
 
 import psycopg
+from psycopg.types.json import Jsonb
 
 from verdict.queue import ClaimedTask
 
@@ -63,3 +64,36 @@ async def reserve(conn: psycopg.AsyncConnection, key: str, task: ClaimedTask) ->
     assert row is not None  # rows are never deleted
     status, response = row
     return Hit(response) if status == "completed" else Busy()
+
+
+async def store(
+    conn: psycopg.AsyncConnection, key: str, response: dict[str, Any], task: ClaimedTask
+) -> dict[str, Any]:
+    """Write-ahead of a paid response (C2): store it before the task completes. Return the response
+    the cache holds for `key`, which every task must use.
+
+    The first response to arrive wins, whoever owns the reservation: a paid response is valid data
+    for its key, and a completed row never changes. A later response (e.g. from a worker whose lease
+    expired mid-call) is not stored; its task uses the stored one instead (SPEC 4.3).
+    """
+    cur = await conn.execute(
+        """
+        update cache
+        set status            = 'completed',
+            response          = %s,
+            owner_task_id     = %s,
+            owner_claim_count = %s,
+            updated_at        = now()
+        where key = %s and status = 'in_progress'
+        returning response
+        """,
+        (Jsonb(response), task.id, task.claim_count, key),
+    )
+    row = await cur.fetchone()
+    if row is None:  # someone stored first
+        cur = await conn.execute(
+            "select response from cache where key = %s and status = 'completed'", (key,)
+        )
+        row = await cur.fetchone()
+        assert row is not None  # rows are never deleted, and only in_progress rows are updated
+    return row[0]

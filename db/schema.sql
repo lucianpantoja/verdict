@@ -20,6 +20,31 @@ SET default_tablespace = '';
 SET default_table_access_method = heap;
 
 --
+-- Name: cache; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.cache (
+    key text NOT NULL,
+    status text NOT NULL,
+    owner_task_id bigint NOT NULL,
+    owner_claim_count integer NOT NULL,
+    response jsonb,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT cache_key_is_sha256 CHECK ((key ~ '^[0-9a-f]{64}$'::text)),
+    CONSTRAINT cache_response_iff_completed CHECK (((status = 'completed'::text) = (response IS NOT NULL))),
+    CONSTRAINT cache_status_check CHECK ((status = ANY (ARRAY['in_progress'::text, 'completed'::text])))
+);
+ALTER TABLE ONLY public.cache ALTER COLUMN key SET (pg_attver=831368256);
+ALTER TABLE ONLY public.cache ALTER COLUMN status SET (pg_attver=831368256);
+ALTER TABLE ONLY public.cache ALTER COLUMN owner_task_id SET (pg_attver=831368256);
+ALTER TABLE ONLY public.cache ALTER COLUMN owner_claim_count SET (pg_attver=831368256);
+ALTER TABLE ONLY public.cache ALTER COLUMN response SET (pg_attver=831368256);
+ALTER TABLE ONLY public.cache ALTER COLUMN created_at SET (pg_attver=831368256);
+ALTER TABLE ONLY public.cache ALTER COLUMN updated_at SET (pg_attver=831368256);
+
+
+--
 -- Name: requests; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -131,6 +156,14 @@ ALTER TABLE public.tasks ALTER COLUMN id ADD GENERATED ALWAYS AS IDENTITY (
 
 
 --
+-- Name: cache cache_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.cache
+    ADD CONSTRAINT cache_pkey PRIMARY KEY (key);
+
+
+--
 -- Name: requests requests_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -209,4 +242,5 @@ INSERT INTO public.schema_migrations (version) VALUES
     ('20261204123239'),
     ('20261206004258'),
     ('20261209221741'),
-    ('20261214200000');
+    ('20261214200000'),
+    ('20261217005008');

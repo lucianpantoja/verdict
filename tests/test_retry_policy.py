@@ -23,7 +23,7 @@ def decide_with(outcome, attempts=0):
 
 
 def test_success_completes() -> None:
-    assert decide_with(Succeeded()) == Complete()
+    assert decide_with(Succeeded({})) == Complete()
 
 
 def test_permanent_fails_with_its_reason() -> None:

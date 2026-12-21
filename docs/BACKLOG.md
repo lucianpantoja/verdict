@@ -50,8 +50,8 @@ Order agreed on 2026-12-16 (the attempts table moved after the cache key).
   (leave the row, takeover by liveness). Wiring `Busy` → T7 into the worker comes with M2.4.
 - [x] **Write-ahead and reuse** (M2.4): store the response before completion; the mock gains a
   billing ledger and `Idempotency-Key`; the chaos test asserts 0 repeat purchases.
-- [ ] **Price table and budget reservations** (M2.5): reserve the worst case, reconcile, release on
-  lease expiry.
+- [x] **Price table and budget reservations** (M2.5): reserve the worst case, reconcile, release on
+  lease expiry; P5 against the mock (SPEC §6.1–6.3).
 - [ ] **Ledger** (M2.6): append-only, run spend; SPEC §4 and §6 complete.
 
 ## Later

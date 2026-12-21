@@ -77,10 +77,10 @@ rows means the worker lost the task; it discards its result and does not retry t
 | T7 | `in_flight` | `pending` | Cache key `in_progress` with a live owner | Deferred; attempt **not** consumed |
 | T8 | `in_flight` | `failed` | Permanent error (`4xx`) or attempts exhausted | Reason recorded |
 | T9 | `in_flight` (lease expired) | `failed` | Crash-loop sweep, when this expiry is the `max_lease_expiries`-th | `expired_leases += 1`, reason `crash_loop`; never claimed again |
-| T10 | `pending` | `cancelled` | Budget exhausted or run cancelled | — |
+| T10 | `pending`, or `in_flight` before calling | `cancelled` | Budget exhausted (§6.2) or run cancelled | Reason `budget exhausted`; the run's other `pending` tasks too |
 
-Open points:
-- T10 for `in_flight` tasks: let them finish, or cancel the call? TBD (M2, with budgets).
+- T10 and `in_flight` tasks (decided 2026-12-21): tasks already calling finish. Their calls are
+  reserved, so they cannot overshoot the budget, and their responses are paid for anyway.
 
 ### 3.3 Claim order and claimability
 - Claimable: `status = 'pending' AND due_at ≤ now()`, or `status = 'in_flight' AND locked_until < now()`
@@ -110,8 +110,8 @@ Open points:
 
 ### 3.6 Attempts
 One row in `attempts` per call to the provider: `task_id`, `claim_count` (the lease that made the
-call), `worker_id`, `outcome`, `http_status`, `error`, `latency_ms`, `accepted`. Cache hits and
-deferrals (T7) call nothing and record nothing.
+call), `worker_id`, `outcome`, `http_status`, `error`, `latency_ms`, `cost_usd` (§6.3), `accepted`.
+Cache hits and deferrals (T7, budget) call nothing and record nothing.
 
 | `outcome` | When | `http_status` | `error` |
 |---|---|---|---|
@@ -211,7 +211,72 @@ a run in progress. A claim returns each task with its request body.
 TBD (M2): run states, cancellation and completion.
 
 ## 6. Budgets and ledger
-TBD (M2): reservation formula, reconciliation, ledger columns, price table.
+Money is `numeric` in Postgres and `Decimal` in Python: exact, never float. Prices are per million
+tokens, as providers publish them.
+
+### 6.1 Prices
+`prices(model, effective_from, input_usd_per_mtok, output_usd_per_mtok)`, versioned: a call uses the
+newest row with `effective_from ≤ now()`, and old rows stay. Every model of an experiment must have a
+price when the run starts (`start_run`), even without a money limit: calls are always costed (local
+models at $0).
+
+### 6.2 Reservations
+An experiment's optional `budget: {max_usd, max_calls}` is stored on the run (`budget_usd`,
+`max_calls`; null means no limit). The run also keeps `spent_usd` and `calls`.
+
+Before calling (after the cache, so a hit costs nothing), the worker reserves the call's worst case:
+
+```
+worst_case = prompt_bound × input_price + max_tokens × output_price     (per million tokens)
+prompt_bound = UTF-8 bytes of the messages + 8 per message + 8
+```
+
+The prompt bound is an upper bound, not an estimate: byte-level BPE never produces more tokens than
+bytes. `max_tokens` is required by the experiment schema (§5.1) for this reason.
+
+`reserve_budget(task, claim_count, model, prompt_bound, max_tokens)`, one Postgres function:
+
+| Result | Condition | Worker |
+|---|---|---|
+| `exhausted` | `spent + worst_case > budget_usd`, or `calls + 1 > max_calls` | T10 (`queue.cancel_for_budget`) |
+| `deferred` | `spent + held + worst_case > budget_usd`, or `calls + held_calls + 1 > max_calls` | back to `pending` after `busy_delay` with jitter, no attempt consumed |
+| `reserved` | otherwise: `tasks.reserved_usd = worst_case` | calls |
+| `no_price` | no price in force for the model | T8 |
+| `lost` | the task is no longer this claim's | nothing (like a lost lease) |
+
+`held` is the sum of `reserved_usd` over the run's tasks with an unexpired lease. Spend only grows, so
+`exhausted` is final; `deferred` resolves when calls in flight settle.
+
+- **Why a function:** one statement reads with the snapshot taken when it started; after waiting for
+  the run's lock it would sum the reservations from before the wait, and two workers could both take
+  the last dollar. The function locks the run row first (`for update`), and each later query takes a
+  new snapshot (READ COMMITTED), so it sees every reservation committed before it got the lock. It is
+  still called as one statement: atomic, no open transaction on the worker's shared connection.
+- **Release:** a reservation lives on the task row while it is `in_flight` (CHECK
+  `tasks_reservation_in_flight`). Every transition out of `in_flight` clears it, a new claim of an
+  expired lease clears it, and an expired lease stops counting at once ("released by lease expiry").
+
+### 6.3 Charging
+A call is charged to its run in the same statement as its attempt (§3.6) and transition, whether or
+not fencing accepts the result: the money was spent. `runs.spent_usd += cost`, `runs.calls += 1`,
+`attempts.cost_usd = cost`.
+
+| The call | Cost |
+|---|---|
+| Got a response with `usage` | `prompt_tokens × input + completion_tokens × output` (the price that was reserved) |
+| Got an error response (`4xx`, `429`, `5xx`) | $0: providers do not bill errors |
+| Got no usable response (timeout, transport error, a `200` without `usage`, cancelled) | the worst case reserved: the provider may have billed it |
+
+Invariants: `runs.spent_usd = Σ attempts.cost_usd` and `runs.calls = count(attempts)` per run (checked
+by the chaos test); in P5 the spend equals the mock's own billing and stays ≤ the budget.
+
+**Bound on overshoot:** a worker killed between its call and its write charges nothing, and its
+reservation is released when the lease expires; the provider may have billed that call. So spend can
+exceed the budget by at most the worst cases of calls in flight on workers that died (N4); the
+mock's billing ledger measures it.
+
+### 6.4 Ledger
+TBD (M2.6).
 
 ## 7. Rate limiting
 TBD (M3): Redis keys, the token-bucket Lua script contract, the `Retry-After` pause key, fallback when

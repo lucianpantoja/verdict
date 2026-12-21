@@ -6,6 +6,7 @@ from uuid import uuid4
 import httpx
 import pytest
 
+from verdict.cache_key import cache_key
 from verdict.mock_provider.app import create_app
 from verdict.mock_provider.faults import FaultConfig
 from verdict.provider import classify, provider_call
@@ -35,8 +36,25 @@ async def outcome_with(task: ClaimedTask = TASK, **faults: object):
         return await call(task)
 
 
-async def test_a_200_is_a_success() -> None:
-    assert await outcome_with() == Succeeded()
+async def test_a_200_is_a_success_with_the_response_body() -> None:
+    outcome = await outcome_with()
+
+    assert isinstance(outcome, Succeeded)
+    assert outcome.response["choices"][0]["message"]["role"] == "assistant"
+
+
+async def test_the_cache_key_is_sent_as_the_idempotency_key() -> None:
+    sent: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        sent.append(request)
+        return httpx.Response(200, json={})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler), base_url="http://p") as c:
+        await provider_call(c, timeout=timedelta(seconds=1))(TASK)
+
+    [request] = sent
+    assert request.headers["idempotency-key"] == cache_key(BODY, sample_index=0)
 
 
 async def test_a_5xx_is_retryable() -> None:
@@ -53,6 +71,10 @@ async def test_a_call_that_hangs_times_out() -> None:
     async with asyncio.timeout(2):
         outcome = await outcome_with(timeout_rate=1, hang_seconds=5)
     assert outcome == Retryable("timeout")
+
+
+def test_a_200_with_a_broken_body_is_retryable() -> None:
+    assert classify(httpx.Response(200, content=b"not json")) == Retryable("invalid response body")
 
 
 def test_other_4xx_are_permanent() -> None:

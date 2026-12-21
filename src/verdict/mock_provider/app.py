@@ -2,6 +2,8 @@
 
 Run it with: `uv run uvicorn verdict.mock_provider.app:app --port 8001`
 Faults are configured with the `MOCK_FAULTS` environment variable (JSON, see `faults.FaultConfig`).
+Every successful completion is billed (`GET /v1/billing`); with `honor_idempotency`, a repeated
+`Idempotency-Key` is answered from the stored response without billing (see `billing.py`).
 """
 
 import asyncio
@@ -14,6 +16,7 @@ from typing import Annotated
 from fastapi import FastAPI, Header, Request
 from fastapi.responses import JSONResponse
 
+from verdict.mock_provider.billing import Billing
 from verdict.mock_provider.faults import (
     FaultConfig,
     FaultHeader,
@@ -110,14 +113,17 @@ def create_app(
     clock: Callable[[], float] = time.time,
     faults: FaultConfig | None = None,
     sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+    honor_idempotency: bool = False,
 ) -> FastAPI:
     """Build the app.
 
     `clock` and `sleep` are injectable so tests control `created` and never actually wait.
-    `faults` defaults to a perfect provider.
+    `faults` defaults to a perfect provider. The billing ledger is `app.state.billing`.
     """
     app = FastAPI(title="Verdict mock provider")
     injector = FaultInjector(faults or FaultConfig())
+    billing = Billing(honor_idempotency=honor_idempotency)
+    app.state.billing = billing
 
     @app.exception_handler(ProviderError)
     async def provider_error(_: Request, exc: ProviderError) -> JSONResponse:
@@ -129,6 +135,11 @@ def create_app(
     @app.get("/health")
     async def health() -> dict[str, str]:
         return {"status": "ok"}
+
+    @app.get("/v1/billing")
+    async def billing_ledger() -> dict[str, object]:
+        """What this provider charged: the oracle for the cost proofs."""
+        return {"calls": billing.calls, "replays": billing.replays}
 
     @app.post(
         "/v1/chat/completions",
@@ -143,7 +154,10 @@ def create_app(
         body: ChatCompletionRequest,
         x_mock_fault: Annotated[FaultHeader | None, Header()] = None,
         x_mock_latency_ms: Annotated[float | None, Header(ge=0)] = None,
+        idempotency_key: Annotated[str | None, Header()] = None,
     ) -> ChatCompletionResponse:
+        if (stored := billing.replay(idempotency_key)) is not None:
+            return stored
         plan = injector.draw().override(x_mock_fault, x_mock_latency_ms)
         if plan.latency_seconds > 0:
             await sleep(plan.latency_seconds)
@@ -161,7 +175,9 @@ def create_app(
                     code="model_not_found",
                 ),
             )
-        return complete(body, created=int(clock()))
+        response = complete(body, created=int(clock()))
+        billing.bill(idempotency_key, response)
+        return response
 
     return app
 

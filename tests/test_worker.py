@@ -4,7 +4,9 @@ from datetime import timedelta
 
 import psycopg
 import pytest
+from psycopg.types.json import Jsonb
 
+from verdict.cache_key import cache_key
 from verdict.queue import ClaimedTask, claim
 from verdict.retry_policy import Complete, Outcome, Permanent, Retry, Retryable, Succeeded
 from verdict.runs import create_run
@@ -46,7 +48,7 @@ async def run(db: psycopg.AsyncConnection, task: ClaimedTask, call: Call, settin
 async def test_a_success_is_completed(db: psycopg.AsyncConnection) -> None:
     task = await claim_one(db)
 
-    assert await run(db, task, returning(Succeeded())) == Complete()
+    assert await run(db, task, returning(Succeeded({}))) == Complete()
     assert await status(db) == "succeeded"
 
 
@@ -78,7 +80,7 @@ async def test_the_heartbeat_keeps_the_lease_during_a_long_call(
             )
 
     decision, stolen = await asyncio.gather(
-        run(db, task, returning(Succeeded(), delay=0.4)), try_to_steal()
+        run(db, task, returning(Succeeded({}), delay=0.4)), try_to_steal()
     )
     assert stolen == []
     assert decision == Complete()
@@ -96,7 +98,7 @@ async def test_losing_the_lease_cancels_the_call(
         except asyncio.CancelledError:
             cancelled.set()
             raise
-        return Succeeded()
+        return Succeeded({})
 
     async def steal() -> None:
         await asyncio.sleep(0.05)
@@ -125,7 +127,84 @@ async def test_the_local_deadline_cancels_a_call_that_outlives_its_lease(
     )
 
     async with asyncio.timeout(2):
-        decision = await run(db, task, returning(Succeeded(), delay=10), settings=settings)
+        decision = await run(db, task, returning(Succeeded({}), delay=10), settings=settings)
 
     assert decision is None
     assert await status(db) == "in_flight"  # left for the lease to expire
+
+
+BODY = {"model": "mock-a", "messages": [{"role": "user", "content": "q"}], "max_tokens": 8}
+
+
+async def claim_with_body(db: psycopg.AsyncConnection, n: int = 1) -> list[ClaimedTask]:
+    """`n` claimed samples of one item: one shared request body, one cache key per sample."""
+    run_id = await create_run(db, name="t", seed=1, n_items=1, variants=["a"], samples_per_item=n)
+    await db.execute(
+        "insert into requests (run_id, item_index, variant, body) values (%s, 0, 'a', %s)",
+        (run_id, Jsonb(BODY)),
+    )
+    return await claim(db, worker_id="w1", limit=n, lease=FAST.lease, max_lease_expiries=5)
+
+
+def counting(outcome: Outcome) -> tuple[Call, list[ClaimedTask]]:
+    calls: list[ClaimedTask] = []
+
+    async def call(task: ClaimedTask) -> Outcome:
+        calls.append(task)
+        return outcome
+
+    return call, calls
+
+
+async def test_a_response_is_stored_before_the_task_completes(
+    db: psycopg.AsyncConnection,
+) -> None:
+    [task] = await claim_with_body(db)
+
+    assert await run(db, task, returning(Succeeded({"answer": 42}))) == Complete()
+    cur = await db.execute("select key, status, response from cache")
+    assert await cur.fetchall() == [(cache_key(BODY, sample_index=0), "completed", {"answer": 42})]
+
+
+async def test_a_stored_response_completes_without_calling(db: psycopg.AsyncConnection) -> None:
+    [task] = await claim_with_body(db)
+    key = cache_key(BODY, sample_index=0)
+    await db.execute(
+        "insert into cache (key, status, owner_task_id, owner_claim_count, response)"
+        " values (%s, 'completed', 999, 1, '{}')",
+        (key,),
+    )
+    call, calls = counting(Succeeded({}))
+
+    assert await run(db, task, call) == Complete()
+    assert calls == []  # $0
+    assert await status(db) == "succeeded"
+
+
+async def test_a_key_with_a_live_owner_defers_without_an_attempt(
+    db: psycopg.AsyncConnection,
+) -> None:
+    [task, other] = await claim_with_body(db, n=2)
+    key = cache_key(BODY, sample_index=task.sample_index)
+    await db.execute(
+        "insert into cache (key, status, owner_task_id, owner_claim_count)"
+        " values (%s, 'in_progress', %s, %s)",
+        (key, other.id, other.claim_count),
+    )
+    call, calls = counting(Succeeded({}))
+
+    decision = await run(db, task, call)
+
+    assert isinstance(decision, Retry) and not decision.consume_attempt
+    assert calls == []
+    cur = await db.execute("select status, attempts from tasks where id = %s", (task.id,))
+    assert await cur.fetchone() == ("pending", 0)
+
+
+async def test_an_infra_failure_is_never_stored(db: psycopg.AsyncConnection) -> None:
+    [task] = await claim_with_body(db)
+
+    await run(db, task, returning(Retryable("http 503")))
+
+    cur = await db.execute("select status, response from cache")
+    assert await cur.fetchall() == [("in_progress", None)]  # left for takeover (SPEC 4.3)

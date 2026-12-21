@@ -151,6 +151,15 @@ unexpired lease. C1 and C3 are one statement (`insert … on conflict do update 
 not live), so two tasks can never both take over a dead owner (`cache.reserve`). `owner_task_id` has
 no foreign key: the cache outlives runs, and a deleted owner is simply a dead one.
 
+**Write-ahead (C2, `cache.store`).** A paid response is stored before the task completes. The first
+response to arrive wins, whoever owns the reservation (decided 2026-12-18): a paid response is valid
+data for its key and a `completed` row never changes. A later response is not stored; its task uses
+the stored one. `owner_*` of a completed row names the task that produced it.
+
+**In the worker (`worker.run_task`).** Before calling: `Hit` → T4 at $0 without a call; `Busy` → T7
+(back to `pending` after `busy_delay` with jitter, no attempt consumed); `Reserved` → call. The cache
+key is also sent as `Idempotency-Key`.
+
 ### 4.4 What is cached
 - Every **model response**, including refusals, wrong answers and unparsable output.
 - Never an **infra failure** (`429`, `5xx`, timeout, dropped connection).
@@ -189,7 +198,13 @@ TBD (M1): endpoints, request/response schemas, errors.
 
 ## 9. Mock provider
 TBD (M0–M1): `POST /v1/chat/completions` contract (OpenAI-compatible subset), fault-injection
-configuration, `Idempotency-Key` behavior, billing ledger.
+configuration.
+
+**Billing ledger** (`GET /v1/billing`): every successful completion is billed (key, model, tokens);
+errors are not. It is the oracle for the cost proofs, independent of Verdict's own ledger.
+**`Idempotency-Key`** (off by default, `honor_idempotency`): a key that already has a stored success
+is answered from it and not billed; only successes are stored, so a retry after a `5xx` is processed
+again. Concurrent requests with the same key are both processed (no `409`).
 
 ## 10. Report
 TBD (M4): JSON schema, Markdown layout, missing-data and sensitivity sections, the gate verdict.

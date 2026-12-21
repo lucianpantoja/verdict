@@ -25,12 +25,14 @@ def classify(response: httpx.Response) -> Outcome:
         try:
             return Succeeded(response.json())
         except ValueError:  # a 200 with a broken body: the infrastructure failed, not the model
-            return Retryable("invalid response body")
+            return Retryable("invalid response body", http_status=status)
     if status == 429:
-        return Retryable("http 429", consume_attempt=False, retry_after=retry_after(response))
+        return Retryable(
+            "http 429", consume_attempt=False, retry_after=retry_after(response), http_status=status
+        )
     if status >= 500:
-        return Retryable(f"http {status}")
-    return Permanent(f"http {status}")
+        return Retryable(f"http {status}", http_status=status)
+    return Permanent(f"http {status}", http_status=status)
 
 
 def provider_call(client: httpx.AsyncClient, *, timeout: timedelta) -> Call:

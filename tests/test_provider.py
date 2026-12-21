@@ -24,6 +24,7 @@ TASK = ClaimedTask(
     sample_index=0,
     claim_count=1,
     attempts=0,
+    worker_id="w1",
     request=BODY,
 )
 
@@ -60,11 +61,14 @@ async def test_the_cache_key_is_sent_as_the_idempotency_key() -> None:
 async def test_a_5xx_is_retryable() -> None:
     outcome = await outcome_with(server_error_rate=1)
     assert isinstance(outcome, Retryable) and outcome.consume_attempt
+    assert outcome.http_status is not None and outcome.http_status >= 500
 
 
 async def test_a_429_is_retryable_without_consuming_an_attempt() -> None:
     outcome = await outcome_with(rate_limit_rate=1, retry_after_seconds=3)
-    assert outcome == Retryable("http 429", consume_attempt=False, retry_after=timedelta(seconds=3))
+    assert outcome == Retryable(
+        "http 429", consume_attempt=False, retry_after=timedelta(seconds=3), http_status=429
+    )
 
 
 async def test_a_call_that_hangs_times_out() -> None:
@@ -74,11 +78,13 @@ async def test_a_call_that_hangs_times_out() -> None:
 
 
 def test_a_200_with_a_broken_body_is_retryable() -> None:
-    assert classify(httpx.Response(200, content=b"not json")) == Retryable("invalid response body")
+    assert classify(httpx.Response(200, content=b"not json")) == Retryable(
+        "invalid response body", http_status=200
+    )
 
 
 def test_other_4xx_are_permanent() -> None:
-    assert classify(httpx.Response(400)) == Permanent("http 400")
+    assert classify(httpx.Response(400)) == Permanent("http 400", http_status=400)
 
 
 async def test_a_task_without_a_request_body_is_permanent() -> None:

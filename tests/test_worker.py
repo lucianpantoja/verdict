@@ -45,6 +45,14 @@ async def run(db: psycopg.AsyncConnection, task: ClaimedTask, call: Call, settin
     return await run_task(db, task, call, settings=settings, rng=random.Random(0))
 
 
+async def attempts(db: psycopg.AsyncConnection) -> list[tuple]:
+    cur = await db.execute(
+        "select worker_id, claim_count, outcome, http_status, error, accepted"
+        " from attempts order by id"
+    )
+    return await cur.fetchall()
+
+
 async def test_a_success_is_completed(db: psycopg.AsyncConnection) -> None:
     task = await claim_one(db)
 
@@ -64,6 +72,49 @@ async def test_a_permanent_failure_fails(db: psycopg.AsyncConnection) -> None:
 
     await run(db, task, returning(Permanent("http 400")))
     assert await status(db) == "failed"
+
+
+@pytest.mark.parametrize(
+    ("outcome", "recorded"),
+    [
+        (Succeeded({}), ("succeeded", 200, None)),
+        (Retryable("http 503", http_status=503), ("retryable", 503, "http 503")),
+        (Retryable("timeout"), ("retryable", None, "timeout")),
+        (Permanent("http 400", http_status=400), ("permanent", 400, "http 400")),
+    ],
+)
+async def test_every_call_is_recorded_as_an_attempt(
+    db: psycopg.AsyncConnection, outcome: Outcome, recorded: tuple
+) -> None:
+    task = await claim_one(db)
+
+    await run(db, task, returning(outcome))
+
+    assert await attempts(db) == [("w1", 1, *recorded, True)]
+
+
+async def test_an_attempt_records_the_latency_of_the_call(db: psycopg.AsyncConnection) -> None:
+    task = await claim_one(db)
+
+    await run(db, task, returning(Succeeded({}), delay=0.05))
+
+    cur = await db.execute("select latency_ms from attempts")
+    row = await cur.fetchone()
+    assert row is not None and 50 <= row[0] < 1000
+
+
+async def test_a_result_discarded_by_fencing_is_still_recorded(
+    db: psycopg.AsyncConnection,
+) -> None:
+    # I4: the call happened (and may have been billed) even if its result cannot be accepted.
+    task = await claim_one(db)
+    await db.execute("update tasks set locked_until = now() - interval '1 second'")
+    [_] = await claim(db, worker_id="w2", limit=1, lease=FAST.lease, max_lease_expiries=5)
+
+    assert await run(db, task, returning(Succeeded({}))) is None
+    assert await attempts(db) == [("w1", 1, "succeeded", 200, None, False)]
+    cur = await db.execute("select status, locked_by, attempts from tasks")
+    assert await cur.fetchone() == ("in_flight", "w2", 0)  # untouched by the zombie
 
 
 async def test_the_heartbeat_keeps_the_lease_during_a_long_call(
@@ -114,6 +165,7 @@ async def test_losing_the_lease_cancels_the_call(
     assert cancelled.is_set()
     cur = await db.execute("select locked_by from tasks")
     assert await cur.fetchone() == ("w2",)
+    assert await attempts(db) == [("w1", 1, "cancelled", None, None, False)]
 
 
 async def test_the_local_deadline_cancels_a_call_that_outlives_its_lease(
@@ -131,6 +183,7 @@ async def test_the_local_deadline_cancels_a_call_that_outlives_its_lease(
 
     assert decision is None
     assert await status(db) == "in_flight"  # left for the lease to expire
+    assert await attempts(db) == [("w1", 1, "cancelled", None, None, False)]
 
 
 BODY = {"model": "mock-a", "messages": [{"role": "user", "content": "q"}], "max_tokens": 8}
@@ -179,6 +232,7 @@ async def test_a_stored_response_completes_without_calling(db: psycopg.AsyncConn
     assert await run(db, task, call) == Complete()
     assert calls == []  # $0
     assert await status(db) == "succeeded"
+    assert await attempts(db) == []  # no call, no attempt
 
 
 async def test_a_key_with_a_live_owner_defers_without_an_attempt(
@@ -199,6 +253,7 @@ async def test_a_key_with_a_live_owner_defers_without_an_attempt(
     assert calls == []
     cur = await db.execute("select status, attempts from tasks where id = %s", (task.id,))
     assert await cur.fetchone() == ("pending", 0)
+    assert await attempts(db) == []
 
 
 async def test_an_infra_failure_is_never_stored(db: psycopg.AsyncConnection) -> None:

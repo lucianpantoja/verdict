@@ -15,6 +15,80 @@ SET xmloption = content;
 SET client_min_messages = warning;
 SET row_security = off;
 
+--
+-- Name: reserve_budget(bigint, integer, text, integer, integer); Type: FUNCTION; Schema: public; Owner: -
+--
+
+CREATE FUNCTION public.reserve_budget(p_task_id bigint, p_claim_count integer, p_model text, p_prompt_tokens integer, p_max_tokens integer) RETURNS TABLE(outcome text, input_usd_per_mtok numeric, output_usd_per_mtok numeric, reserved_usd numeric)
+    LANGUAGE plpgsql
+    AS $$
+declare
+    v_run        runs%rowtype;
+    v_price      prices%rowtype;
+    v_cost       numeric;
+    v_held_usd   numeric;
+    v_held_calls bigint;
+begin
+    -- Every reservation of this run waits here, one at a time, until this statement ends.
+    select r.* into v_run
+    from runs r
+    where r.id = (select t.run_id from tasks t where t.id = p_task_id)
+    for update;
+    if not found then
+        return query select 'lost', null::numeric, null::numeric, null::numeric;
+        return;
+    end if;
+
+    select p.* into v_price
+    from prices p
+    where p.model = p_model and p.effective_from <= now()
+    order by p.effective_from desc
+    limit 1;
+    if not found then
+        return query select 'no_price', null::numeric, null::numeric, null::numeric;
+        return;
+    end if;
+
+    v_cost := (p_prompt_tokens * v_price.input_usd_per_mtok
+               + p_max_tokens * v_price.output_usd_per_mtok) / 1000000;
+
+    -- Spend only grows: a call that cannot fit now will never fit.
+    if v_run.spent_usd + v_cost > v_run.budget_usd or v_run.calls + 1 > v_run.max_calls then
+        return query select 'exhausted', v_price.input_usd_per_mtok,
+            v_price.output_usd_per_mtok, null::numeric;
+        return;
+    end if;
+
+    -- A new snapshot: the reservations held now. An expired lease holds nothing (released by
+    -- expiry): its worker either crashed or already cancelled its call (local deadline).
+    select coalesce(sum(t.reserved_usd), 0), count(t.reserved_usd)
+    into v_held_usd, v_held_calls
+    from tasks t
+    where t.run_id = v_run.id
+      and t.reserved_usd is not null
+      and t.locked_until > now();
+
+    -- It fits once calls in flight settle: try again later.
+    if v_run.spent_usd + v_held_usd + v_cost > v_run.budget_usd
+       or v_run.calls + v_held_calls + 1 > v_run.max_calls then
+        return query select 'deferred', v_price.input_usd_per_mtok,
+            v_price.output_usd_per_mtok, null::numeric;
+        return;
+    end if;
+
+    update tasks t
+    set reserved_usd = v_cost, updated_at = now()
+    where t.id = p_task_id and t.status = 'in_flight' and t.claim_count = p_claim_count;
+    if not found then
+        return query select 'lost', null::numeric, null::numeric, null::numeric;
+        return;
+    end if;
+
+    return query select 'reserved', v_price.input_usd_per_mtok, v_price.output_usd_per_mtok, v_cost;
+end;
+$$;
+
+
 SET default_tablespace = '';
 
 SET default_table_access_method = heap;
@@ -34,8 +108,10 @@ CREATE TABLE public.attempts (
     latency_ms integer NOT NULL,
     accepted boolean NOT NULL,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
+    cost_usd numeric DEFAULT 0 NOT NULL,
     CONSTRAINT attempts_cancelled_not_accepted CHECK (((outcome <> 'cancelled'::text) OR (NOT accepted))),
     CONSTRAINT attempts_claim_count_positive CHECK ((claim_count > 0)),
+    CONSTRAINT attempts_cost_non_negative CHECK ((cost_usd >= (0)::numeric)),
     CONSTRAINT attempts_error_iff_failure CHECK (((outcome = ANY (ARRAY['retryable'::text, 'permanent'::text])) = (error IS NOT NULL))),
     CONSTRAINT attempts_http_status_range CHECK (((http_status >= 100) AND (http_status <= 599))),
     CONSTRAINT attempts_latency_non_negative CHECK ((latency_ms >= 0)),
@@ -51,6 +127,7 @@ ALTER TABLE ONLY public.attempts ALTER COLUMN error SET (pg_attver=1009769584);
 ALTER TABLE ONLY public.attempts ALTER COLUMN latency_ms SET (pg_attver=1009769584);
 ALTER TABLE ONLY public.attempts ALTER COLUMN accepted SET (pg_attver=1009769584);
 ALTER TABLE ONLY public.attempts ALTER COLUMN created_at SET (pg_attver=1009769584);
+ALTER TABLE ONLY public.attempts ALTER COLUMN cost_usd SET (pg_attver=1134274800);
 
 
 --
@@ -93,6 +170,23 @@ ALTER TABLE ONLY public.cache ALTER COLUMN updated_at SET (pg_attver=831368256);
 
 
 --
+-- Name: prices; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.prices (
+    model text NOT NULL,
+    effective_from timestamp with time zone DEFAULT now() NOT NULL,
+    input_usd_per_mtok numeric NOT NULL,
+    output_usd_per_mtok numeric NOT NULL,
+    CONSTRAINT prices_non_negative CHECK (((input_usd_per_mtok >= (0)::numeric) AND (output_usd_per_mtok >= (0)::numeric)))
+);
+ALTER TABLE ONLY public.prices ALTER COLUMN model SET (pg_attver=1134153344);
+ALTER TABLE ONLY public.prices ALTER COLUMN effective_from SET (pg_attver=1134153344);
+ALTER TABLE ONLY public.prices ALTER COLUMN input_usd_per_mtok SET (pg_attver=1134153344);
+ALTER TABLE ONLY public.prices ALTER COLUMN output_usd_per_mtok SET (pg_attver=1134153344);
+
+
+--
 -- Name: requests; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -121,7 +215,13 @@ CREATE TABLE public.runs (
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     experiment jsonb,
     dataset_sha256 text,
+    budget_usd numeric,
+    max_calls integer,
+    spent_usd numeric DEFAULT 0 NOT NULL,
+    calls integer DEFAULT 0 NOT NULL,
+    CONSTRAINT runs_budget_positive CHECK (((budget_usd > (0)::numeric) AND (max_calls > 0))),
     CONSTRAINT runs_dataset_sha256_hex CHECK ((dataset_sha256 ~ '^[0-9a-f]{64}$'::text)),
+    CONSTRAINT runs_spend_non_negative CHECK (((spent_usd >= (0)::numeric) AND (calls >= 0))),
     CONSTRAINT runs_status_check CHECK ((status = ANY (ARRAY['running'::text, 'completed'::text, 'cancelled'::text])))
 );
 ALTER TABLE ONLY public.runs ALTER COLUMN id SET (pg_attver=27657960);
@@ -131,6 +231,10 @@ ALTER TABLE ONLY public.runs ALTER COLUMN seed SET (pg_attver=27657960);
 ALTER TABLE ONLY public.runs ALTER COLUMN created_at SET (pg_attver=27657960);
 ALTER TABLE ONLY public.runs ALTER COLUMN experiment SET (pg_attver=773451056);
 ALTER TABLE ONLY public.runs ALTER COLUMN dataset_sha256 SET (pg_attver=773451568);
+ALTER TABLE ONLY public.runs ALTER COLUMN budget_usd SET (pg_attver=1134230416);
+ALTER TABLE ONLY public.runs ALTER COLUMN max_calls SET (pg_attver=1134231104);
+ALTER TABLE ONLY public.runs ALTER COLUMN spent_usd SET (pg_attver=1134240160);
+ALTER TABLE ONLY public.runs ALTER COLUMN calls SET (pg_attver=1134242416);
 
 
 --
@@ -164,11 +268,13 @@ CREATE TABLE public.tasks (
     updated_at timestamp with time zone DEFAULT now() NOT NULL,
     item_index integer NOT NULL,
     expired_leases integer DEFAULT 0 NOT NULL,
+    reserved_usd numeric,
     CONSTRAINT tasks_counters_non_negative CHECK (((attempts >= 0) AND (claim_count >= 0) AND (item_position >= 0) AND (sample_index >= 0))),
     CONSTRAINT tasks_expired_leases_non_negative CHECK ((expired_leases >= 0)),
     CONSTRAINT tasks_failed_has_reason CHECK (((status <> 'failed'::text) OR (failure_reason IS NOT NULL))),
     CONSTRAINT tasks_item_index_non_negative CHECK ((item_index >= 0)),
     CONSTRAINT tasks_lease_iff_in_flight CHECK (((status = 'in_flight'::text) = ((locked_by IS NOT NULL) AND (locked_until IS NOT NULL)))),
+    CONSTRAINT tasks_reservation_in_flight CHECK (((reserved_usd IS NULL) OR ((status = 'in_flight'::text) AND (reserved_usd >= (0)::numeric)))),
     CONSTRAINT tasks_status_check CHECK ((status = ANY (ARRAY['pending'::text, 'in_flight'::text, 'succeeded'::text, 'failed'::text, 'cancelled'::text])))
 );
 ALTER TABLE ONLY public.tasks ALTER COLUMN id SET (pg_attver=27679704);
@@ -187,6 +293,7 @@ ALTER TABLE ONLY public.tasks ALTER COLUMN created_at SET (pg_attver=27679704);
 ALTER TABLE ONLY public.tasks ALTER COLUMN updated_at SET (pg_attver=27679704);
 ALTER TABLE ONLY public.tasks ALTER COLUMN item_index SET (pg_attver=39828344);
 ALTER TABLE ONLY public.tasks ALTER COLUMN expired_leases SET (pg_attver=142769256);
+ALTER TABLE ONLY public.tasks ALTER COLUMN reserved_usd SET (pg_attver=1134248840);
 
 
 --
@@ -217,6 +324,14 @@ ALTER TABLE ONLY public.attempts
 
 ALTER TABLE ONLY public.cache
     ADD CONSTRAINT cache_pkey PRIMARY KEY (key);
+
+
+--
+-- Name: prices prices_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.prices
+    ADD CONSTRAINT prices_pkey PRIMARY KEY (model, effective_from);
 
 
 --
@@ -315,4 +430,5 @@ INSERT INTO public.schema_migrations (version) VALUES
     ('20261209221741'),
     ('20261214200000'),
     ('20261217005008'),
-    ('20261221125048');
+    ('20261221125048'),
+    ('20261221133214');

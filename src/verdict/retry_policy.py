@@ -50,7 +50,14 @@ class Fail:
     reason: str
 
 
-Decision = Complete | Retry | Fail
+@dataclass(frozen=True)
+class Cancel:
+    """The run's budget cannot fit the task (T10). Never decided from a call's outcome."""
+
+    reason: str
+
+
+Decision = Complete | Retry | Fail | Cancel
 
 
 @dataclass(frozen=True)

@@ -12,3 +12,4 @@ variants:
     model: mock-small
     params: { temperature: 0.7, max_tokens: 256 }
     prompt: prompts/cot.j2
+budget: { max_usd: 0.05, max_calls: 100 }  # US$; prices per model live in the `prices` table

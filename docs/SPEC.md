@@ -108,6 +108,30 @@ Open points:
 - **I3** `claim_count` never decreases.
 - **I4** Every attempt is recorded, including those whose result was discarded by fencing.
 
+### 3.6 Attempts
+One row in `attempts` per call to the provider: `task_id`, `claim_count` (the lease that made the
+call), `worker_id`, `outcome`, `http_status`, `error`, `latency_ms`, `accepted`. Cache hits and
+deferrals (T7) call nothing and record nothing.
+
+| `outcome` | When | `http_status` | `error` |
+|---|---|---|---|
+| `succeeded` | The provider answered (T4) | 200 | null |
+| `retryable` | `5xx`, `429`, timeout, transport error, broken `200` body (T5, T6) | if a response came back | the reason |
+| `permanent` | Other `4xx` (T8) | the status | the reason |
+| `cancelled` | The lease was lost and the call cancelled (§3.4); the request may have been billed | null | null |
+
+- An attempt is written **in the same statement** as the task's fenced transition (a data-modifying
+  CTE: `with moved as (update tasks … returning id) insert into attempts … exists (select from moved)`).
+  A crash keeps both or neither. The attempt is inserted even when fencing discards the transition,
+  with `accepted = false` (I4). One statement and not a transaction: a worker shares its connection
+  between concurrent tasks, and a transaction would take in their statements too.
+- A cancelled call has no transition: its attempt is inserted alone, with `accepted = false`.
+- A worker killed between the call and the write records nothing for that call; the lease expires
+  and the next claim makes a new attempt. The provider's bill (`Idempotency-Key`) is the only trace.
+- Enforced by the schema: at most one accepted attempt per `(task_id, claim_count)` (partial unique
+  index); a `cancelled` attempt is never accepted; `error` is set exactly for `retryable` and
+  `permanent`.
+
 ## 4. Response cache
 
 ### 4.1 Cache key

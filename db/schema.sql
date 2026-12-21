@@ -16,6 +16,19 @@ SET client_min_messages = warning;
 SET row_security = off;
 
 --
+-- Name: ledger_is_append_only(); Type: FUNCTION; Schema: public; Owner: -
+--
+
+CREATE FUNCTION public.ledger_is_append_only() RETURNS trigger
+    LANGUAGE plpgsql
+    AS $$
+begin
+    raise exception 'ledger is append-only: % is not allowed', tg_op;
+end;
+$$;
+
+
+--
 -- Name: reserve_budget(bigint, integer, text, integer, integer); Type: FUNCTION; Schema: public; Owner: -
 --
 
@@ -108,10 +121,8 @@ CREATE TABLE public.attempts (
     latency_ms integer NOT NULL,
     accepted boolean NOT NULL,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
-    cost_usd numeric DEFAULT 0 NOT NULL,
     CONSTRAINT attempts_cancelled_not_accepted CHECK (((outcome <> 'cancelled'::text) OR (NOT accepted))),
     CONSTRAINT attempts_claim_count_positive CHECK ((claim_count > 0)),
-    CONSTRAINT attempts_cost_non_negative CHECK ((cost_usd >= (0)::numeric)),
     CONSTRAINT attempts_error_iff_failure CHECK (((outcome = ANY (ARRAY['retryable'::text, 'permanent'::text])) = (error IS NOT NULL))),
     CONSTRAINT attempts_http_status_range CHECK (((http_status >= 100) AND (http_status <= 599))),
     CONSTRAINT attempts_latency_non_negative CHECK ((latency_ms >= 0)),
@@ -127,7 +138,6 @@ ALTER TABLE ONLY public.attempts ALTER COLUMN error SET (pg_attver=1009769584);
 ALTER TABLE ONLY public.attempts ALTER COLUMN latency_ms SET (pg_attver=1009769584);
 ALTER TABLE ONLY public.attempts ALTER COLUMN accepted SET (pg_attver=1009769584);
 ALTER TABLE ONLY public.attempts ALTER COLUMN created_at SET (pg_attver=1009769584);
-ALTER TABLE ONLY public.attempts ALTER COLUMN cost_usd SET (pg_attver=1134274800);
 
 
 --
@@ -167,6 +177,53 @@ ALTER TABLE ONLY public.cache ALTER COLUMN owner_claim_count SET (pg_attver=8313
 ALTER TABLE ONLY public.cache ALTER COLUMN response SET (pg_attver=831368256);
 ALTER TABLE ONLY public.cache ALTER COLUMN created_at SET (pg_attver=831368256);
 ALTER TABLE ONLY public.cache ALTER COLUMN updated_at SET (pg_attver=831368256);
+
+
+--
+-- Name: ledger; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.ledger (
+    id bigint NOT NULL,
+    run_id uuid NOT NULL,
+    task_id bigint NOT NULL,
+    attempt_id bigint,
+    kind text NOT NULL,
+    model text NOT NULL,
+    prompt_tokens integer,
+    completion_tokens integer,
+    cost_usd numeric NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT ledger_cache_hit_is_free CHECK (((kind = 'call'::text) OR (cost_usd = (0)::numeric))),
+    CONSTRAINT ledger_call_iff_attempt CHECK (((kind = 'call'::text) = (attempt_id IS NOT NULL))),
+    CONSTRAINT ledger_cost_non_negative CHECK ((cost_usd >= (0)::numeric)),
+    CONSTRAINT ledger_kind_check CHECK ((kind = ANY (ARRAY['call'::text, 'cache_hit'::text]))),
+    CONSTRAINT ledger_tokens_non_negative CHECK (((prompt_tokens >= 0) AND (completion_tokens >= 0)))
+);
+ALTER TABLE ONLY public.ledger ALTER COLUMN id SET (pg_attver=1444488304);
+ALTER TABLE ONLY public.ledger ALTER COLUMN run_id SET (pg_attver=1444488304);
+ALTER TABLE ONLY public.ledger ALTER COLUMN task_id SET (pg_attver=1444488304);
+ALTER TABLE ONLY public.ledger ALTER COLUMN attempt_id SET (pg_attver=1444488304);
+ALTER TABLE ONLY public.ledger ALTER COLUMN kind SET (pg_attver=1444488304);
+ALTER TABLE ONLY public.ledger ALTER COLUMN model SET (pg_attver=1444488304);
+ALTER TABLE ONLY public.ledger ALTER COLUMN prompt_tokens SET (pg_attver=1444488304);
+ALTER TABLE ONLY public.ledger ALTER COLUMN completion_tokens SET (pg_attver=1444488304);
+ALTER TABLE ONLY public.ledger ALTER COLUMN cost_usd SET (pg_attver=1444488304);
+ALTER TABLE ONLY public.ledger ALTER COLUMN created_at SET (pg_attver=1444488304);
+
+
+--
+-- Name: ledger_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+ALTER TABLE public.ledger ALTER COLUMN id ADD GENERATED ALWAYS AS IDENTITY (
+    SEQUENCE NAME public.ledger_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1
+);
 
 
 --
@@ -327,6 +384,22 @@ ALTER TABLE ONLY public.cache
 
 
 --
+-- Name: ledger ledger_attempt_id_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.ledger
+    ADD CONSTRAINT ledger_attempt_id_key UNIQUE (attempt_id);
+
+
+--
+-- Name: ledger ledger_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.ledger
+    ADD CONSTRAINT ledger_pkey PRIMARY KEY (id);
+
+
+--
 -- Name: prices prices_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -382,10 +455,24 @@ CREATE UNIQUE INDEX attempts_one_accepted_per_claim ON public.attempts USING btr
 
 
 --
+-- Name: ledger_run_id_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX ledger_run_id_idx ON public.ledger USING btree (run_id);
+
+
+--
 -- Name: tasks_claimable_idx; Type: INDEX; Schema: public; Owner: -
 --
 
 CREATE INDEX tasks_claimable_idx ON public.tasks USING btree (item_position, variant, sample_index) WHERE (status = ANY (ARRAY['pending'::text, 'in_flight'::text]));
+
+
+--
+-- Name: ledger ledger_append_only; Type: TRIGGER; Schema: public; Owner: -
+--
+
+CREATE TRIGGER ledger_append_only BEFORE DELETE OR UPDATE ON public.ledger FOR EACH ROW EXECUTE FUNCTION public.ledger_is_append_only();
 
 
 --
@@ -394,6 +481,30 @@ CREATE INDEX tasks_claimable_idx ON public.tasks USING btree (item_position, var
 
 ALTER TABLE ONLY public.attempts
     ADD CONSTRAINT attempts_task_id_fkey FOREIGN KEY (task_id) REFERENCES public.tasks(id) ON DELETE CASCADE;
+
+
+--
+-- Name: ledger ledger_attempt_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.ledger
+    ADD CONSTRAINT ledger_attempt_id_fkey FOREIGN KEY (attempt_id) REFERENCES public.attempts(id);
+
+
+--
+-- Name: ledger ledger_run_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.ledger
+    ADD CONSTRAINT ledger_run_id_fkey FOREIGN KEY (run_id) REFERENCES public.runs(id);
+
+
+--
+-- Name: ledger ledger_task_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.ledger
+    ADD CONSTRAINT ledger_task_id_fkey FOREIGN KEY (task_id) REFERENCES public.tasks(id);
 
 
 --
@@ -431,4 +542,5 @@ INSERT INTO public.schema_migrations (version) VALUES
     ('20261214200000'),
     ('20261217005008'),
     ('20261221125048'),
-    ('20261221133214');
+    ('20261221133214'),
+    ('20261221142707');

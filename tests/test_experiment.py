@@ -3,6 +3,7 @@ import json
 import math
 from collections.abc import Callable
 from datetime import timedelta
+from decimal import Decimal
 from pathlib import Path
 
 import psycopg
@@ -69,6 +70,9 @@ def variant(**changes: object) -> dict:
             "less than or equal to 2",
         ),
         ({"seed": None}, "seed"),
+        ({"budget": {"max_usd": 0}}, "greater than 0"),
+        ({"budget": {"max_usd": "five"}}, "decimal"),
+        ({"budget": {"max_dollars": 5}}, "Extra inputs are not permitted"),
         ({"dataset": "missing.jsonl"}, "missing.jsonl: No such file"),
     ],
 )
@@ -167,3 +171,27 @@ def test_a_nul_character_is_rejected(
 
     with pytest.raises(ExperimentError, match="NUL character"):
         load_experiment(path)
+
+
+@pytest.mark.anyio
+async def test_start_run_stores_the_budget(
+    db: psycopg.AsyncConnection, write_experiment: WriteExperiment
+) -> None:
+    loaded = load_experiment(write_experiment(n_items=1, budget={"max_usd": 5.10, "max_calls": 9}))
+
+    run_id = await start_run(db, loaded)
+
+    cur = await db.execute("select budget_usd, max_calls from runs where id = %s", (run_id,))
+    assert await cur.fetchone() == (Decimal("5.1"), 9)  # exact: YAML's float goes through str
+
+
+@pytest.mark.anyio
+async def test_a_model_without_a_price_cannot_start(
+    db: psycopg.AsyncConnection, write_experiment: WriteExperiment
+) -> None:
+    loaded = load_experiment(write_experiment(n_items=1, variants=("a", "z")))
+
+    with pytest.raises(ExperimentError, match="no price for model.*mock-z"):
+        await start_run(db, loaded)
+    cur = await db.execute("select count(*) from runs")
+    assert await cur.fetchone() == (0,)

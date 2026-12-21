@@ -7,6 +7,7 @@ a running experiment never depends on files that may change under it.
 import hashlib
 import json
 from dataclasses import dataclass
+from decimal import Decimal
 from pathlib import Path
 from typing import Annotated, Any
 from uuid import UUID
@@ -56,6 +57,15 @@ class Variant(BaseModel):
     prompt: Path  # a Jinja2 template, relative to the experiment file
 
 
+class Budget(BaseModel):
+    """Limits for the whole run (SPEC §6). Either may be left out; both apply when both are set."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    max_usd: Decimal | None = Field(default=None, gt=0)
+    max_calls: int | None = Field(default=None, gt=0)
+
+
 class Experiment(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
@@ -64,6 +74,7 @@ class Experiment(BaseModel):
     dataset: Path  # JSONL, relative to the experiment file
     samples_per_item: int = Field(default=1, ge=1)
     variants: dict[VariantName, Variant] = Field(min_length=2)
+    budget: Budget = Field(default_factory=Budget)
 
 
 class Item(BaseModel):
@@ -116,8 +127,21 @@ def load_experiment(path: Path) -> LoadedExperiment:
 
 
 async def start_run(conn: psycopg.AsyncConnection, loaded: LoadedExperiment) -> UUID:
-    """Create the run, its tasks and its request bodies in one transaction; return the run id."""
+    """Create the run, its tasks and its request bodies in one transaction; return the run id.
+
+    Every model must have a price (SPEC §6.1): calls are costed even without a money limit.
+    """
     experiment = loaded.experiment
+    models = sorted({variant.model for variant in experiment.variants.values()})
+    cur = await conn.execute(
+        "select m from unnest(%s::text[]) m"
+        " where not exists (select from prices p where p.model = m and p.effective_from <= now())",
+        (models,),
+    )
+    unpriced = [model for (model,) in await cur.fetchall()]
+    if unpriced:
+        raise ExperimentError(f"no price for model(s): {', '.join(unpriced)}")
+
     async with conn.transaction():
         run_id = await create_run(
             conn,
@@ -128,8 +152,15 @@ async def start_run(conn: psycopg.AsyncConnection, loaded: LoadedExperiment) -> 
             samples_per_item=experiment.samples_per_item,
         )
         await conn.execute(
-            "update runs set experiment = %s, dataset_sha256 = %s where id = %s",
-            (Jsonb(experiment.model_dump(mode="json")), loaded.dataset_sha256, run_id),
+            "update runs set experiment = %s, dataset_sha256 = %s, budget_usd = %s, max_calls = %s"
+            " where id = %s",
+            (
+                Jsonb(experiment.model_dump(mode="json")),
+                loaded.dataset_sha256,
+                experiment.budget.max_usd,
+                experiment.budget.max_calls,
+                run_id,
+            ),
         )
         cur = conn.cursor()
         await cur.executemany(

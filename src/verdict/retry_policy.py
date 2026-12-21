@@ -20,6 +20,7 @@ class Retryable:
     reason: str
     consume_attempt: bool = True
     retry_after: timedelta | None = None  # the provider's hint (`Retry-After`), if any
+    http_status: int | None = None  # None when no response came back (timeout, transport error)
 
 
 @dataclass(frozen=True)
@@ -27,6 +28,7 @@ class Permanent:
     """A failure that retrying cannot fix, e.g. a 4xx other than 429 (T8)."""
 
     reason: str
+    http_status: int | None = None
 
 
 Outcome = Succeeded | Retryable | Permanent

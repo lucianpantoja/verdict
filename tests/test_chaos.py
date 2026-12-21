@@ -144,6 +144,25 @@ async def test_workers_crashing_at_random_lose_nothing_and_never_double_accept(
         # commit but before reading the reply never learns that its write was accepted.)
         assert max(accepted.values()) == 1
 
+        # I4: every call is recorded. A succeeded task without an accepted attempt on its last claim
+        # was completed from the cache, so another claim must own that response.
+        cur = await db.execute(
+            "select r.body, t.sample_index, t.id, t.claim_count, exists ("
+            "  select from attempts a"
+            "  where a.task_id = t.id and a.claim_count = t.claim_count and a.accepted)"
+            " from tasks t join requests r using (run_id, item_index, variant)"
+            " where t.status = 'succeeded'"
+        )
+        succeeded = await cur.fetchall()
+        cur = await db.execute("select key, owner_task_id, owner_claim_count from cache")
+        owners = {key: (task_id, claim_count) for key, task_id, claim_count in await cur.fetchall()}
+        for body, sample_index, task_id, claim_count, has_attempt in succeeded:
+            owner = owners[cache_key(body, sample_index=sample_index)]
+            assert has_attempt or owner != (task_id, claim_count)
+        # Zombies' calls are recorded too, as attempts whose result was discarded.
+        cur = await db.execute("select count(*) from attempts where not accepted")
+        assert await cur.fetchone() > (0,)
+
         # Write-ahead: every succeeded task's response is in the cache.
         cur = await db.execute("select key from cache where status = 'completed'")
         recorded = {key for (key,) in await cur.fetchall()}

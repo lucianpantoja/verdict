@@ -20,6 +20,54 @@ SET default_tablespace = '';
 SET default_table_access_method = heap;
 
 --
+-- Name: attempts; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.attempts (
+    id bigint NOT NULL,
+    task_id bigint NOT NULL,
+    claim_count integer NOT NULL,
+    worker_id text NOT NULL,
+    outcome text NOT NULL,
+    http_status integer,
+    error text,
+    latency_ms integer NOT NULL,
+    accepted boolean NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT attempts_cancelled_not_accepted CHECK (((outcome <> 'cancelled'::text) OR (NOT accepted))),
+    CONSTRAINT attempts_claim_count_positive CHECK ((claim_count > 0)),
+    CONSTRAINT attempts_error_iff_failure CHECK (((outcome = ANY (ARRAY['retryable'::text, 'permanent'::text])) = (error IS NOT NULL))),
+    CONSTRAINT attempts_http_status_range CHECK (((http_status >= 100) AND (http_status <= 599))),
+    CONSTRAINT attempts_latency_non_negative CHECK ((latency_ms >= 0)),
+    CONSTRAINT attempts_outcome_check CHECK ((outcome = ANY (ARRAY['succeeded'::text, 'retryable'::text, 'permanent'::text, 'cancelled'::text])))
+);
+ALTER TABLE ONLY public.attempts ALTER COLUMN id SET (pg_attver=1009769584);
+ALTER TABLE ONLY public.attempts ALTER COLUMN task_id SET (pg_attver=1009769584);
+ALTER TABLE ONLY public.attempts ALTER COLUMN claim_count SET (pg_attver=1009769584);
+ALTER TABLE ONLY public.attempts ALTER COLUMN worker_id SET (pg_attver=1009769584);
+ALTER TABLE ONLY public.attempts ALTER COLUMN outcome SET (pg_attver=1009769584);
+ALTER TABLE ONLY public.attempts ALTER COLUMN http_status SET (pg_attver=1009769584);
+ALTER TABLE ONLY public.attempts ALTER COLUMN error SET (pg_attver=1009769584);
+ALTER TABLE ONLY public.attempts ALTER COLUMN latency_ms SET (pg_attver=1009769584);
+ALTER TABLE ONLY public.attempts ALTER COLUMN accepted SET (pg_attver=1009769584);
+ALTER TABLE ONLY public.attempts ALTER COLUMN created_at SET (pg_attver=1009769584);
+
+
+--
+-- Name: attempts_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+ALTER TABLE public.attempts ALTER COLUMN id ADD GENERATED ALWAYS AS IDENTITY (
+    SEQUENCE NAME public.attempts_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1
+);
+
+
+--
 -- Name: cache; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -156,6 +204,14 @@ ALTER TABLE public.tasks ALTER COLUMN id ADD GENERATED ALWAYS AS IDENTITY (
 
 
 --
+-- Name: attempts attempts_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.attempts
+    ADD CONSTRAINT attempts_pkey PRIMARY KEY (id);
+
+
+--
 -- Name: cache cache_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -204,10 +260,25 @@ ALTER TABLE ONLY public.tasks
 
 
 --
+-- Name: attempts_one_accepted_per_claim; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX attempts_one_accepted_per_claim ON public.attempts USING btree (task_id, claim_count) WHERE accepted;
+
+
+--
 -- Name: tasks_claimable_idx; Type: INDEX; Schema: public; Owner: -
 --
 
 CREATE INDEX tasks_claimable_idx ON public.tasks USING btree (item_position, variant, sample_index) WHERE (status = ANY (ARRAY['pending'::text, 'in_flight'::text]));
+
+
+--
+-- Name: attempts attempts_task_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.attempts
+    ADD CONSTRAINT attempts_task_id_fkey FOREIGN KEY (task_id) REFERENCES public.tasks(id) ON DELETE CASCADE;
 
 
 --
@@ -243,4 +314,5 @@ INSERT INTO public.schema_migrations (version) VALUES
     ('20261206004258'),
     ('20261209221741'),
     ('20261214200000'),
-    ('20261217005008');
+    ('20261217005008'),
+    ('20261221125048');

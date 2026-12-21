@@ -11,13 +11,25 @@ import psycopg
 
 from verdict.cache import Busy, Hit, Reserved, reserve, store
 from verdict.cache_key import cache_key
-from verdict.queue import ClaimedTask, claim, complete, fail, fail_crash_loops, renew, retry
+from verdict.queue import (
+    Attempt,
+    ClaimedTask,
+    claim,
+    complete,
+    fail,
+    fail_crash_loops,
+    record_cancelled,
+    renew,
+    retry,
+)
 from verdict.retry_policy import (
     Complete,
     Decision,
     Fail,
     Outcome,
+    Permanent,
     Retry,
+    Retryable,
     RetryPolicy,
     Succeeded,
     decide,
@@ -38,15 +50,31 @@ class WorkerSettings:
     retry: RetryPolicy = field(default_factory=RetryPolicy)
 
 
-async def apply(conn: psycopg.AsyncConnection, task: ClaimedTask, decision: Decision) -> bool:
-    """Write the decision as a fenced transition. False if this worker no longer owns the task."""
+async def apply(
+    conn: psycopg.AsyncConnection,
+    task: ClaimedTask,
+    decision: Decision,
+    attempt: Attempt | None = None,
+) -> bool:
+    """Write the decision as a fenced transition, with the attempt that led to it (if a call was
+    made). False if this worker no longer owns the task; the attempt is recorded either way."""
     match decision:
         case Complete():
-            return await complete(conn, task)
+            return await complete(conn, task, attempt)
         case Retry(delay=delay, consume_attempt=consume_attempt):
-            return await retry(conn, task, delay=delay, consume_attempt=consume_attempt)
+            return await retry(conn, task, attempt, delay=delay, consume_attempt=consume_attempt)
         case Fail(reason=reason):
-            return await fail(conn, task, reason=reason)
+            return await fail(conn, task, attempt, reason=reason)
+
+
+def attempt_of(outcome: Outcome, latency: timedelta) -> Attempt:
+    match outcome:
+        case Succeeded():
+            return Attempt("succeeded", latency, http_status=200)
+        case Retryable(reason=reason, http_status=status):
+            return Attempt("retryable", latency, http_status=status, error=reason)
+        case Permanent(reason=reason, http_status=status):
+            return Attempt("permanent", latency, http_status=status, error=reason)
 
 
 async def run_task(
@@ -105,24 +133,30 @@ async def run_task(
                 return
             deadline = sent_at + valid_for
 
+    started = loop.time()
     async with asyncio.TaskGroup() as tg:
         call_task = tg.create_task(call(task))
         tg.create_task(heartbeat(call_task))
+    latency = timedelta(seconds=loop.time() - started)
 
     if lost:
+        await record_cancelled(conn, task, latency=latency)
         return None
     outcome = call_task.result()
     if key is not None and isinstance(outcome, Succeeded):
         # Write-ahead: the paid response is stored before anything else can fail.
         outcome = Succeeded(await store(conn, key, outcome.response, task))
     decision = decide(outcome, attempts=task.attempts, policy=settings.retry, rng=rng)
-    return await _record(conn, task, decision)
+    return await _record(conn, task, decision, attempt_of(outcome, latency))
 
 
 async def _record(
-    conn: psycopg.AsyncConnection, task: ClaimedTask, decision: Decision
+    conn: psycopg.AsyncConnection,
+    task: ClaimedTask,
+    decision: Decision,
+    attempt: Attempt | None = None,
 ) -> Decision | None:
-    return decision if await apply(conn, task, decision) else None
+    return decision if await apply(conn, task, decision, attempt) else None
 
 
 OnDone = Callable[[ClaimedTask, Decision | None], None]

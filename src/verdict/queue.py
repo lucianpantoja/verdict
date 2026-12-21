@@ -2,7 +2,7 @@
 
 from dataclasses import dataclass, field
 from datetime import timedelta
-from typing import Any
+from typing import Any, Literal, LiteralString
 from uuid import UUID
 
 import psycopg
@@ -23,6 +23,7 @@ class ClaimedTask:
     sample_index: int
     claim_count: int
     attempts: int
+    worker_id: str
     request: dict[str, Any] | None = field(default=None, compare=False, repr=False)
 
 
@@ -55,6 +56,7 @@ async def claim(
             for update skip locked
         )
         returning id, run_id, item_index, variant, sample_index, claim_count, attempts,
+            locked_by as worker_id,
             (select body from requests r
              where r.run_id = tasks.run_id
                and r.item_index = tasks.item_index
@@ -65,49 +67,129 @@ async def claim(
     return await cur.fetchall()
 
 
+@dataclass(frozen=True)
+class Attempt:
+    """One call to the provider, as recorded in `attempts` (SPEC §3.5, I4)."""
+
+    outcome: Literal["succeeded", "retryable", "permanent", "cancelled"]
+    latency: timedelta
+    http_status: int | None = None
+    error: str | None = None
+
+
 # Every write after the claim is fenced (SPEC §3.2): it only applies if this worker still owns the
 # task with this token. Leaving `in_flight` also clears the lease (tasks_lease_iff_in_flight).
 _FENCE = "where id = %s and status = 'in_flight' and claim_count = %s"
 
+_INSERT_ATTEMPT = """
+    insert into attempts
+        (task_id, claim_count, worker_id, outcome, http_status, error, latency_ms, accepted)
+    values (%s, %s, %s, %s, %s, %s, %s, """
 
-async def complete(conn: psycopg.AsyncConnection, task: ClaimedTask) -> bool:
-    """Mark the task succeeded (T4). False if this worker no longer owns it."""
-    cur = await conn.execute(
-        "update tasks set status = 'succeeded', attempts = attempts + 1,"
-        " locked_by = null, locked_until = null, updated_at = now() " + _FENCE,
-        (task.id, task.claim_count),
+
+def _attempt_values(task: ClaimedTask, attempt: Attempt) -> tuple[object, ...]:
+    latency_ms = round(attempt.latency.total_seconds() * 1000)
+    return (
+        task.id,
+        task.claim_count,
+        task.worker_id,
+        attempt.outcome,
+        attempt.http_status,
+        attempt.error,
+        latency_ms,
     )
-    return cur.rowcount == 1
+
+
+async def _leave_in_flight(
+    conn: psycopg.AsyncConnection,
+    task: ClaimedTask,
+    changes: LiteralString,
+    values: tuple[object, ...],
+    attempt: Attempt | None,
+) -> bool:
+    """Apply `changes` to the task if this worker still owns it, releasing the lease.
+
+    With an `attempt`, the attempt is inserted by the same statement (a data-modifying CTE), so a
+    crash can never keep one without the other; it is inserted even when fencing discards the
+    transition, with `accepted = false` (I4). One statement, not a transaction: the worker shares
+    its connection between concurrent tasks, so a transaction could take in their statements.
+    """
+    update = (
+        "update tasks set " + changes + ", locked_by = null, locked_until = null,"
+        " updated_at = now() " + _FENCE
+    )
+    fenced = (*values, task.id, task.claim_count)
+    if attempt is None:
+        cur = await conn.execute(update, fenced)
+        return cur.rowcount == 1
+    cur = await conn.execute(
+        "with moved as ("
+        + update
+        + " returning id)"
+        + _INSERT_ATTEMPT
+        + "exists (select from moved)) returning accepted",
+        (*fenced, *_attempt_values(task, attempt)),
+    )
+    row = await cur.fetchone()
+    assert row is not None
+    return row[0]
+
+
+async def complete(
+    conn: psycopg.AsyncConnection, task: ClaimedTask, attempt: Attempt | None = None
+) -> bool:
+    """Mark the task succeeded (T4). False if this worker no longer owns it."""
+    return await _leave_in_flight(
+        conn, task, "status = 'succeeded', attempts = attempts + 1", (), attempt
+    )
 
 
 async def retry(
     conn: psycopg.AsyncConnection,
     task: ClaimedTask,
+    attempt: Attempt | None = None,
     *,
     delay: timedelta,
     consume_attempt: bool,
 ) -> bool:
-    """Put the task back to pending, claimable after `delay` (T5 and T6).
+    """Put the task back to pending, claimable after `delay` (T5, T6 and T7).
 
     `consume_attempt` is False for a 429, which is the provider's fault, not the task's.
     False if this worker no longer owns the task.
     """
-    cur = await conn.execute(
-        "update tasks set status = 'pending', attempts = attempts + %s, due_at = now() + %s,"
-        " locked_by = null, locked_until = null, updated_at = now() " + _FENCE,
-        (1 if consume_attempt else 0, delay, task.id, task.claim_count),
+    return await _leave_in_flight(
+        conn,
+        task,
+        "status = 'pending', attempts = attempts + %s, due_at = now() + %s",
+        (1 if consume_attempt else 0, delay),
+        attempt,
     )
-    return cur.rowcount == 1
 
 
-async def fail(conn: psycopg.AsyncConnection, task: ClaimedTask, *, reason: str) -> bool:
+async def fail(
+    conn: psycopg.AsyncConnection,
+    task: ClaimedTask,
+    attempt: Attempt | None = None,
+    *,
+    reason: str,
+) -> bool:
     """Mark the task failed for good (T8). False if this worker no longer owns it."""
-    cur = await conn.execute(
-        "update tasks set status = 'failed', failure_reason = %s, attempts = attempts + 1,"
-        " locked_by = null, locked_until = null, updated_at = now() " + _FENCE,
-        (reason, task.id, task.claim_count),
+    return await _leave_in_flight(
+        conn,
+        task,
+        "status = 'failed', failure_reason = %s, attempts = attempts + 1",
+        (reason,),
+        attempt,
     )
-    return cur.rowcount == 1
+
+
+async def record_cancelled(
+    conn: psycopg.AsyncConnection, task: ClaimedTask, *, latency: timedelta
+) -> None:
+    """Record a call cancelled because the lease was lost: the task is someone else's now, but the
+    request may already have reached (and been billed by) the provider."""
+    attempt = Attempt("cancelled", latency)
+    await conn.execute(_INSERT_ATTEMPT + "false)", _attempt_values(task, attempt))
 
 
 async def fail_crash_loops(conn: psycopg.AsyncConnection, *, max_lease_expiries: int) -> int:

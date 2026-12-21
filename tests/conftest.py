@@ -57,7 +57,9 @@ def database_url() -> Iterator[str]:
 async def db(database_url: str) -> AsyncIterator[psycopg.AsyncConnection]:
     """An autocommit connection to an empty schema (tables truncated before each test)."""
     async with await psycopg.AsyncConnection.connect(database_url, autocommit=True) as conn:
-        await conn.execute("truncate runs, tasks, requests, cache restart identity cascade")
+        await conn.execute(
+            "truncate runs, tasks, requests, cache, attempts restart identity cascade"
+        )
         yield conn
 
 

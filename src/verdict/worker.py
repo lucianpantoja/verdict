@@ -13,6 +13,7 @@ import psycopg
 from verdict import budget
 from verdict.cache import Busy, Hit, Reserved, reserve, store
 from verdict.cache_key import cache_key
+from verdict.ledger import Charge, usage_of
 from verdict.queue import (
     Attempt,
     ClaimedTask,
@@ -59,28 +60,30 @@ async def apply(
     task: ClaimedTask,
     decision: Decision,
     attempt: Attempt | None = None,
+    charge: Charge | None = None,
 ) -> bool:
     """Write the decision as a fenced transition, with the attempt that led to it (if a call was
-    made). False if this worker no longer owns the task; the attempt is recorded either way."""
+    made) and its ledger row. False if this worker no longer owns the task; a call's attempt and
+    ledger row are recorded either way."""
     match decision:
         case Complete():
-            return await complete(conn, task, attempt)
-        case Retry(delay=delay, consume_attempt=consume_attempt):
-            return await retry(conn, task, attempt, delay=delay, consume_attempt=consume_attempt)
+            return await complete(conn, task, attempt, charge)
+        case Retry(delay=delay, consume_attempt=consume):
+            return await retry(conn, task, attempt, charge, delay=delay, consume_attempt=consume)
         case Fail(reason=reason):
-            return await fail(conn, task, attempt, reason=reason)
+            return await fail(conn, task, attempt, charge, reason=reason)
         case Cancel():
             return await cancel_for_budget(conn, task)
 
 
-def attempt_of(outcome: Outcome, latency: timedelta, cost_usd: Decimal = Decimal(0)) -> Attempt:
+def attempt_of(outcome: Outcome, latency: timedelta) -> Attempt:
     match outcome:
         case Succeeded():
-            return Attempt("succeeded", latency, http_status=200, cost_usd=cost_usd)
+            return Attempt("succeeded", latency, http_status=200)
         case Retryable(reason=reason, http_status=status):
-            return Attempt("retryable", latency, status, error=reason, cost_usd=cost_usd)
+            return Attempt("retryable", latency, http_status=status, error=reason)
         case Permanent(reason=reason, http_status=status):
-            return Attempt("permanent", latency, status, error=reason, cost_usd=cost_usd)
+            return Attempt("permanent", latency, http_status=status, error=reason)
 
 
 async def run_task(
@@ -109,8 +112,10 @@ async def run_task(
     ):  # runs created without request bodies skip cache and budget (tests)
         key = cache_key(task.request, sample_index=task.sample_index)
         match await reserve(conn, key, task):
-            case Hit():
-                return await _record(conn, task, Complete())
+            case Hit(response=response):
+                usage = usage_of(response) or (None, None)
+                saved = Charge(task.request["model"], *usage, cost_usd=Decimal(0))
+                return await _record(conn, task, Complete(), charge=saved)
             case Busy():
                 jitter = 0.5 + rng.random()  # spread the retries of tasks waiting on one key
                 return await _record(conn, task, Retry(settings.busy_delay * jitter, False))
@@ -162,17 +167,19 @@ async def run_task(
         tg.create_task(heartbeat(call_task))
     latency = timedelta(seconds=loop.time() - started)
 
+    model = task.request["model"] if task.request is not None else ""
     if lost:
-        cost = budget.charge(None, held) if held is not None else Decimal(0)
-        await record_cancelled(conn, task, latency=latency, cost_usd=cost)
+        charge = budget.charge(None, held, model=model) if held is not None else None
+        await record_cancelled(conn, task, latency=latency, charge=charge)
         return None
     outcome = call_task.result()
-    cost = budget.charge(outcome, held) if held is not None else Decimal(0)  # this call's response
+    # Charged from this call's own response, before the cache may swap in an earlier one.
+    charge = budget.charge(outcome, held, model=model) if held is not None else None
     if key is not None and isinstance(outcome, Succeeded):
         # Write-ahead: the paid response is stored before anything else can fail.
         outcome = Succeeded(await store(conn, key, outcome.response, task))
     decision = decide(outcome, attempts=task.attempts, policy=settings.retry, rng=rng)
-    return await _record(conn, task, decision, attempt_of(outcome, latency, cost))
+    return await _record(conn, task, decision, attempt_of(outcome, latency), charge)
 
 
 async def _record(
@@ -180,8 +187,9 @@ async def _record(
     task: ClaimedTask,
     decision: Decision,
     attempt: Attempt | None = None,
+    charge: Charge | None = None,
 ) -> Decision | None:
-    return decision if await apply(conn, task, decision, attempt) else None
+    return decision if await apply(conn, task, decision, attempt, charge) else None
 
 
 OnDone = Callable[[ClaimedTask, Decision | None], None]

@@ -9,6 +9,7 @@ from typing import Any
 
 import psycopg
 
+from verdict.ledger import Charge, usage_of
 from verdict.queue import ClaimedTask
 from verdict.retry_policy import Outcome, Permanent, Retryable, Succeeded
 
@@ -94,7 +95,7 @@ async def reserve(
             return Lost()
 
 
-def charge(outcome: Outcome | None, reservation: Reserved) -> Decimal:
+def charge(outcome: Outcome | None, reservation: Reserved, *, model: str) -> Charge:
     """What a call cost, as far as Verdict can know (SPEC §6.3).
 
     A response with `usage` costs its tokens. An error response costs nothing (providers do not
@@ -103,20 +104,16 @@ def charge(outcome: Outcome | None, reservation: Reserved) -> Decimal:
     worst case that was reserved.
     """
     match outcome:
-        case Succeeded(response=response):
-            usage = response.get("usage")
-            try:
-                return reservation.price.cost(
-                    int(usage["prompt_tokens"]), int(usage["completion_tokens"])
-                )
-            except (TypeError, KeyError, ValueError):
-                return reservation.reserved_usd
+        case Succeeded(response=response) if (usage := usage_of(response)) is not None:
+            prompt_tokens, completion_tokens = usage
+            cost = reservation.price.cost(prompt_tokens, completion_tokens)
+            return Charge(model, prompt_tokens, completion_tokens, cost)
         case Retryable(http_status=status) | Permanent(http_status=status) if (
             status is not None and status != 200
         ):
-            return Decimal(0)
+            return Charge(model, None, None, Decimal(0))
         case _:
-            return reservation.reserved_usd
+            return Charge(model, None, None, reservation.reserved_usd)
 
 
 async def set_price(

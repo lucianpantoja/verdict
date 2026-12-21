@@ -25,6 +25,7 @@ from verdict.budget import (
     prompt_token_bound,
 )
 from verdict.experiment import load_experiment, start_run
+from verdict.ledger import Charge, spend_by_variant
 from verdict.mock_provider.app import count_tokens, create_app
 from verdict.provider import provider_call
 from verdict.queue import Attempt, ClaimedTask, cancel_for_budget, claim, complete
@@ -57,22 +58,22 @@ USAGE = {"usage": {"prompt_tokens": 10, "completion_tokens": 5}}
 
 
 @pytest.mark.parametrize(
-    ("outcome", "cost"),
+    ("outcome", "tokens", "cost"),
     [
-        (Succeeded(USAGE), MOCK_A.cost(10, 5)),  # what the provider says it used
-        (Succeeded({}), WORST),  # a 200 without usage: assume the worst
-        (Retryable("http 503", http_status=503), Decimal(0)),  # errors are not billed
-        (Retryable("http 429", consume_attempt=False, http_status=429), Decimal(0)),
-        (Permanent("http 400", http_status=400), Decimal(0)),
-        (Retryable("timeout"), WORST),  # no response: the provider may have billed it
-        (Retryable("invalid response body", http_status=200), WORST),
-        (None, WORST),  # cancelled
+        (Succeeded(USAGE), (10, 5), MOCK_A.cost(10, 5)),  # what the provider says it used
+        (Succeeded({}), (None, None), WORST),  # a 200 without usage: assume the worst
+        (Retryable("http 503", http_status=503), (None, None), Decimal(0)),  # errors: not billed
+        (Retryable("http 429", consume_attempt=False, http_status=429), (None, None), Decimal(0)),
+        (Permanent("http 400", http_status=400), (None, None), Decimal(0)),
+        (Retryable("timeout"), (None, None), WORST),  # no response: it may have been billed
+        (Retryable("invalid response body", http_status=200), (None, None), WORST),
+        (None, (None, None), WORST),  # cancelled
     ],
 )
 def test_a_call_is_charged_what_verdict_can_know_it_cost(
-    outcome: Outcome | None, cost: Decimal
+    outcome: Outcome | None, tokens: tuple, cost: Decimal
 ) -> None:
-    assert charge(outcome, HELD) == cost
+    assert charge(outcome, HELD, model="mock-a") == Charge("mock-a", *tokens, cost_usd=cost)
 
 
 async def tasks_with_budget(
@@ -93,9 +94,10 @@ async def tasks_with_budget(
         "insert into requests (run_id, item_index, variant, body) values (%s, 0, 'a', %s)",
         (run_id, Jsonb(BODY)),
     )
-    return await claim(
+    tasks = await claim(
         db, worker_id="w1", limit=claim_n or n, lease=FAST.lease, max_lease_expiries=5
     )
+    return sorted(tasks, key=lambda t: t.id)  # RETURNING has no order
 
 
 async def reserved_usd(db: psycopg.AsyncConnection) -> list[Decimal | None]:
@@ -128,8 +130,8 @@ async def test_reservations_in_flight_defer_a_call_until_they_are_released(
     assert await budget.reserve(db, second, BODY) == Deferred()
 
     cost = MOCK_A.cost(3, 2)
-    attempt = Attempt("succeeded", timedelta(0), http_status=200, cost_usd=cost)
-    assert await complete(db, first, attempt)
+    attempt = Attempt("succeeded", timedelta(0), http_status=200)
+    assert await complete(db, first, attempt, Charge("mock-a", 3, 2, cost))
     assert await reserved_usd(db) == [None, None]  # released by the transition
     cur = await db.execute("select spent_usd, calls from runs")
     assert await cur.fetchone() == (cost, 1)
@@ -266,7 +268,7 @@ async def run(db: psycopg.AsyncConnection, task: ClaimedTask, call, settings=FAS
 
 async def spend(db: psycopg.AsyncConnection) -> tuple:
     cur = await db.execute(
-        "select r.spent_usd, r.calls, (select sum(cost_usd) from attempts) from runs r"
+        "select r.spent_usd, r.calls, (select sum(cost_usd) from ledger) from runs r"
     )
     row = await cur.fetchone()
     assert row is not None
@@ -387,4 +389,5 @@ async def test_p5_spend_never_exceeds_the_budget(
     )
     cur = await db.execute("select spent_usd from runs where id = %s", (run_id,))
     assert await cur.fetchone() == (billed,)  # Verdict charged exactly what was billed
+    assert sum(v.cost_usd for v in await spend_by_variant(db, run_id)) == billed
     assert billed <= max_usd

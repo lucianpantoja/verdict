@@ -110,8 +110,9 @@ rows means the worker lost the task; it discards its result and does not retry t
 
 ### 3.6 Attempts
 One row in `attempts` per call to the provider: `task_id`, `claim_count` (the lease that made the
-call), `worker_id`, `outcome`, `http_status`, `error`, `latency_ms`, `cost_usd` (§6.3), `accepted`.
-Cache hits and deferrals (T7, budget) call nothing and record nothing.
+call), `worker_id`, `outcome`, `http_status`, `error`, `latency_ms`, `accepted`. Money is not here:
+a call's cost is its ledger row (§6.4). Cache hits and deferrals (T7, budget) call nothing and
+record no attempt.
 
 | `outcome` | When | `http_status` | `error` |
 |---|---|---|---|
@@ -258,8 +259,8 @@ bytes. `max_tokens` is required by the experiment schema (§5.1) for this reason
 
 ### 6.3 Charging
 A call is charged to its run in the same statement as its attempt (§3.6) and transition, whether or
-not fencing accepts the result: the money was spent. `runs.spent_usd += cost`, `runs.calls += 1`,
-`attempts.cost_usd = cost`.
+not fencing accepts the result: the money was spent. A `call` row goes into the ledger (§6.4), and
+`runs.spent_usd += cost`, `runs.calls += 1`.
 
 | The call | Cost |
 |---|---|
@@ -267,8 +268,9 @@ not fencing accepts the result: the money was spent. `runs.spent_usd += cost`, `
 | Got an error response (`4xx`, `429`, `5xx`) | $0: providers do not bill errors |
 | Got no usable response (timeout, transport error, a `200` without `usage`, cancelled) | the worst case reserved: the provider may have billed it |
 
-Invariants: `runs.spent_usd = Σ attempts.cost_usd` and `runs.calls = count(attempts)` per run (checked
-by the chaos test); in P5 the spend equals the mock's own billing and stays ≤ the budget.
+Invariants (chaos test): `runs.spent_usd = Σ ledger.cost_usd`, `runs.calls` = the run's `call` rows,
+and every attempt has exactly one `call` row. In P5 the spend equals the mock's own billing and
+stays ≤ the budget.
 
 **Bound on overshoot:** a worker killed between its call and its write charges nothing, and its
 reservation is released when the lease expires; the provider may have billed that call. So spend can
@@ -276,7 +278,31 @@ exceed the budget by at most the worst cases of calls in flight on workers that 
 mock's billing ledger measures it.
 
 ### 6.4 Ledger
-TBD (M2.6).
+The only record of money. `attempts` says what happened; the ledger says what it cost; `runs.spent_usd`
+and `runs.calls` are derived from it and kept on the run only so `reserve_budget` reads one row.
+
+| Column | |
+|---|---|
+| `run_id`, `task_id` | the task the row belongs to |
+| `attempt_id` | the call's attempt; null for a cache hit (CHECK: set iff `kind = 'call'`) |
+| `kind` | `call` or `cache_hit` |
+| `model` | the request's model |
+| `prompt_tokens`, `completion_tokens` | from the response's `usage`; null when there was none |
+| `cost_usd` | §6.3; always 0 for a cache hit (CHECK) |
+
+- **`call`:** one per attempt that had a reservation, in the same statement as the attempt and the
+  charge to the run, whether or not fencing accepts the result. Latency and outcome are on the
+  attempt (`attempt_id`).
+- **`cache_hit`:** one when a stored response completes the task, in the same statement as the
+  completion and only if it applies. A fenced-out hit saved nothing; the claim that completes the
+  task records its own. The tokens are the stored response's: what the hit would have cost.
+- **Append-only:** a row-level trigger refuses `UPDATE` and `DELETE` (cascades included); a
+  correction is a new row. Runs and tasks with ledger rows cannot be deleted (foreign keys without
+  cascade). `TRUNCATE` stays possible as an administrative reset.
+- Calls of tasks without a request body (test runs made with `create_run` alone) have no model and
+  no reservation: they get an attempt but no ledger row.
+- `ledger.spend_by_variant(run_id)`: calls, cache hits, billed tokens and cost per variant, from
+  the ledger alone (for the report, §10).
 
 ## 7. Rate limiting
 TBD (M3): Redis keys, the token-bucket Lua script contract, the `Retry-After` pause key, fallback when

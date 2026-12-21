@@ -52,7 +52,8 @@ Order agreed on 2026-12-16 (the attempts table moved after the cache key).
   billing ledger and `Idempotency-Key`; the chaos test asserts 0 repeat purchases.
 - [x] **Price table and budget reservations** (M2.5): reserve the worst case, reconcile, release on
   lease expiry; P5 against the mock (SPEC §6.1–6.3).
-- [ ] **Ledger** (M2.6): append-only, run spend; SPEC §4 and §6 complete.
+- [x] **Ledger** (M2.6): append-only (trigger), calls and cache hits, the only record of money;
+  run spend derived from it; spend per variant (SPEC §6.4).
 
 ## Later
 See `docs/ROADMAP.md` for M3–M7.

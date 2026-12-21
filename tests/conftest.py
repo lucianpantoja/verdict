@@ -63,7 +63,8 @@ async def db(database_url: str) -> AsyncIterator[psycopg.AsyncConnection]:
     """An autocommit connection to an empty schema (tables truncated before each test)."""
     async with await psycopg.AsyncConnection.connect(database_url, autocommit=True) as conn:
         await conn.execute(
-            "truncate runs, tasks, requests, cache, attempts, prices restart identity cascade"
+            "truncate runs, tasks, requests, cache, attempts, ledger, prices"
+            " restart identity cascade"
         )
         for model, (input_price, output_price) in PRICES.items():
             await set_price(

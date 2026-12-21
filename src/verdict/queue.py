@@ -2,12 +2,13 @@
 
 from dataclasses import dataclass, field
 from datetime import timedelta
-from decimal import Decimal
 from typing import Any, Literal, LiteralString
 from uuid import UUID
 
 import psycopg
 from psycopg.rows import class_row
+
+from verdict.ledger import Charge
 
 
 @dataclass(frozen=True)
@@ -77,7 +78,6 @@ class Attempt:
     latency: timedelta
     http_status: int | None = None
     error: str | None = None
-    cost_usd: Decimal = Decimal(0)  # charged to the run with the attempt (SPEC §6.3)
 
 
 # Every write after the claim is fenced (SPEC §3.2): it only applies if this worker still owns the
@@ -85,17 +85,11 @@ class Attempt:
 # releases the budget reservation (tasks_reservation_in_flight).
 _FENCE = "where id = %s and status = 'in_flight' and claim_count = %s"
 
-# A call is charged to its run whether or not fencing accepts its result: the money was spent.
-_CHARGE = "charged as (update runs set spent_usd = spent_usd + %s, calls = calls + 1 where id = %s)"
-
 _INSERT_ATTEMPT = """
-    insert into attempts (task_id, claim_count, worker_id, outcome, http_status, error,
-                          latency_ms, cost_usd, accepted)
-    values (%s, %s, %s, %s, %s, %s, %s, %s, """
-
-
-def _charge_values(task: ClaimedTask, attempt: Attempt) -> tuple[object, ...]:
-    return (attempt.cost_usd, task.run_id)
+    attempt as (
+        insert into attempts (task_id, claim_count, worker_id, outcome, http_status, error,
+                              latency_ms, accepted)
+        values (%s, %s, %s, %s, %s, %s, %s, """
 
 
 def _attempt_values(task: ClaimedTask, attempt: Attempt) -> tuple[object, ...]:
@@ -108,8 +102,45 @@ def _attempt_values(task: ClaimedTask, attempt: Attempt) -> tuple[object, ...]:
         attempt.http_status,
         attempt.error,
         latency_ms,
-        attempt.cost_usd,
     )
+
+
+# A call's ledger row and its charge to the run are written whether or not fencing accepts its
+# result: the money was spent. `runs.spent_usd` and `runs.calls` are derived from the ledger.
+_CALL_CHARGE = """,
+    charged as (update runs set spent_usd = spent_usd + %s, calls = calls + 1 where id = %s),
+    entry as (
+        insert into ledger (run_id, task_id, attempt_id, kind, model, prompt_tokens,
+                            completion_tokens, cost_usd)
+        select %s, %s, attempt.id, 'call', %s, %s, %s, %s from attempt
+    )"""
+
+
+def _call_charge_values(task: ClaimedTask, charge: Charge) -> tuple[object, ...]:
+    return (
+        charge.cost_usd,
+        task.run_id,
+        task.run_id,
+        task.id,
+        charge.model,
+        charge.prompt_tokens,
+        charge.completion_tokens,
+        charge.cost_usd,
+    )
+
+
+# A cache hit is recorded only if it completes the task: a fenced-out hit saved nothing, and the
+# claim that completes the task records its own.
+_CACHE_HIT = """,
+    entry as (
+        insert into ledger (run_id, task_id, kind, model, prompt_tokens, completion_tokens,
+                            cost_usd)
+        select %s, %s, 'cache_hit', %s, %s, %s, 0 from moved
+    )"""
+
+
+def _cache_hit_values(task: ClaimedTask, saved: Charge) -> tuple[object, ...]:
+    return (task.run_id, task.id, saved.model, saved.prompt_tokens, saved.completion_tokens)
 
 
 async def _leave_in_flight(
@@ -118,44 +149,67 @@ async def _leave_in_flight(
     changes: LiteralString,
     values: tuple[object, ...],
     attempt: Attempt | None,
+    charge: Charge | None,
 ) -> bool:
     """Apply `changes` to the task if this worker still owns it, releasing the lease and the
     budget reservation.
 
-    With an `attempt`, the attempt is inserted and its cost charged to the run by the same statement
-    (data-modifying CTEs), so a crash can never keep one without the others; both happen even when
-    fencing discards the transition, with `accepted = false` (I4). One statement, not a transaction:
-    the worker shares its connection between concurrent tasks, so a transaction could take in their
-    statements.
+    With an `attempt`, the same statement (data-modifying CTEs) inserts the attempt and, with a
+    `charge`, its ledger row and the charge to the run: a crash keeps all of them or none. They are
+    written even when fencing discards the transition, with `accepted = false` (I4). Without an
+    attempt, a `charge` is a cache hit's ledger row, written only if the transition applies.
+
+    One statement, not a transaction: the worker shares its connection between concurrent tasks,
+    so a transaction could take in their statements.
     """
     update = (
         "update tasks set " + changes + ", locked_by = null, locked_until = null,"
         " reserved_usd = null, updated_at = now() " + _FENCE
     )
     fenced = (*values, task.id, task.claim_count)
-    if attempt is None:
+    if attempt is None and charge is None:
         cur = await conn.execute(update, fenced)
         return cur.rowcount == 1
-    cur = await conn.execute(
-        "with moved as ("
-        + update
-        + " returning id), "
-        + _CHARGE
-        + _INSERT_ATTEMPT
-        + "exists (select from moved)) returning accepted",
-        (*fenced, *_charge_values(task, attempt), *_attempt_values(task, attempt)),
-    )
+    if attempt is None:
+        assert charge is not None
+        cur = await conn.execute(
+            "with moved as ("
+            + update
+            + " returning id)"
+            + _CACHE_HIT
+            + " select count(*) = 1 from moved",
+            (*fenced, *_cache_hit_values(task, charge)),
+        )
+    else:
+        query = (
+            "with moved as ("
+            + update
+            + " returning id), "
+            + _INSERT_ATTEMPT
+            + "exists (select from moved)) returning id, accepted)"
+        )
+        params = (*fenced, *_attempt_values(task, attempt))
+        if charge is not None:
+            query += _CALL_CHARGE
+            params = (*params, *_call_charge_values(task, charge))
+        cur = await conn.execute(query + " select accepted from attempt", params)
     row = await cur.fetchone()
     assert row is not None
     return row[0]
 
 
 async def complete(
-    conn: psycopg.AsyncConnection, task: ClaimedTask, attempt: Attempt | None = None
+    conn: psycopg.AsyncConnection,
+    task: ClaimedTask,
+    attempt: Attempt | None = None,
+    charge: Charge | None = None,
 ) -> bool:
-    """Mark the task succeeded (T4). False if this worker no longer owns it."""
+    """Mark the task succeeded (T4). False if this worker no longer owns it.
+
+    `charge` without `attempt` records a cache hit (what it saved, at $0).
+    """
     return await _leave_in_flight(
-        conn, task, "status = 'succeeded', attempts = attempts + 1", (), attempt
+        conn, task, "status = 'succeeded', attempts = attempts + 1", (), attempt, charge
     )
 
 
@@ -163,6 +217,7 @@ async def retry(
     conn: psycopg.AsyncConnection,
     task: ClaimedTask,
     attempt: Attempt | None = None,
+    charge: Charge | None = None,
     *,
     delay: timedelta,
     consume_attempt: bool,
@@ -178,6 +233,7 @@ async def retry(
         "status = 'pending', attempts = attempts + %s, due_at = now() + %s",
         (1 if consume_attempt else 0, delay),
         attempt,
+        charge,
     )
 
 
@@ -185,6 +241,7 @@ async def fail(
     conn: psycopg.AsyncConnection,
     task: ClaimedTask,
     attempt: Attempt | None = None,
+    charge: Charge | None = None,
     *,
     reason: str,
 ) -> bool:
@@ -195,6 +252,7 @@ async def fail(
         "status = 'failed', failure_reason = %s, attempts = attempts + 1",
         (reason,),
         attempt,
+        charge,
     )
 
 
@@ -231,15 +289,17 @@ async def record_cancelled(
     task: ClaimedTask,
     *,
     latency: timedelta,
-    cost_usd: Decimal = Decimal(0),
+    charge: Charge | None = None,
 ) -> None:
     """Record a call cancelled because the lease was lost: the task is someone else's now, but the
-    request may already have reached (and been billed by) the provider, so `cost_usd` is charged."""
-    attempt = Attempt("cancelled", latency, cost_usd=cost_usd)
-    await conn.execute(
-        "with " + _CHARGE + _INSERT_ATTEMPT + "false)",
-        (*_charge_values(task, attempt), *_attempt_values(task, attempt)),
-    )
+    request may already have reached (and been billed by) the provider, so `charge` is recorded."""
+    attempt = Attempt("cancelled", latency)
+    query = "with " + _INSERT_ATTEMPT + "false) returning id)"
+    params = _attempt_values(task, attempt)
+    if charge is not None:
+        query += _CALL_CHARGE
+        params = (*params, *_call_charge_values(task, charge))
+    await conn.execute(query + " select 1", params)
 
 
 async def fail_crash_loops(conn: psycopg.AsyncConnection, *, max_lease_expiries: int) -> int:

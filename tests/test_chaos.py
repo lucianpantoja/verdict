@@ -163,6 +163,16 @@ async def test_workers_crashing_at_random_lose_nothing_and_never_double_accept(
         cur = await db.execute("select count(*) from attempts where not accepted")
         assert await cur.fetchone() > (0,)
 
+        # Every call is charged to its run exactly once: spend is the sum of its attempts' costs.
+        cur = await db.execute(
+            "select r.spent_usd, r.calls, coalesce(sum(a.cost_usd), 0), count(a.id)"
+            " from runs r join tasks t on t.run_id = r.id left join attempts a on a.task_id = t.id"
+            " group by r.id"
+        )
+        [(spent, calls, attempts_cost, n_attempts)] = await cur.fetchall()
+        assert (spent, calls) == (attempts_cost, n_attempts)
+        assert spent > 0
+
         # Write-ahead: every succeeded task's response is in the cache.
         cur = await db.execute("select key from cache where status = 'completed'")
         recorded = {key for (key,) in await cur.fetchall()}

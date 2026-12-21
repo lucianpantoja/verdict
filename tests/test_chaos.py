@@ -163,14 +163,19 @@ async def test_workers_crashing_at_random_lose_nothing_and_never_double_accept(
         cur = await db.execute("select count(*) from attempts where not accepted")
         assert await cur.fetchone() > (0,)
 
-        # Every call is charged to its run exactly once: spend is the sum of its attempts' costs.
+        # The ledger is the only record of money: the run's spend is derived from it, and every
+        # call (attempt) has exactly one ledger row.
         cur = await db.execute(
-            "select r.spent_usd, r.calls, coalesce(sum(a.cost_usd), 0), count(a.id)"
-            " from runs r join tasks t on t.run_id = r.id left join attempts a on a.task_id = t.id"
-            " group by r.id"
+            "select r.spent_usd, r.calls,"
+            "       (select sum(cost_usd) from ledger l where l.run_id = r.id),"
+            "       (select count(*) from ledger l where l.run_id = r.id and l.kind = 'call'),"
+            "       (select count(*) from attempts a join tasks t on t.id = a.task_id"
+            "        where t.run_id = r.id)"
+            " from runs r"
         )
-        [(spent, calls, attempts_cost, n_attempts)] = await cur.fetchall()
-        assert (spent, calls) == (attempts_cost, n_attempts)
+        [(spent, calls, ledger_cost, ledger_calls, n_attempts)] = await cur.fetchall()
+        assert (spent, calls) == (ledger_cost, ledger_calls)
+        assert ledger_calls == n_attempts
         assert spent > 0
 
         # Write-ahead: every succeeded task's response is in the cache.
